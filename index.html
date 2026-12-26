@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>イントロクイズ | 1人モード</title>
 <meta name="description" content="YouTubeの楽曲のイントロを聴いて曲名を当てる、早押しイントロクイズ。1人モード。">
-<link rel="stylesheet" href="styles.css?v=4">
+<link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
 <div class="wrap">
@@ -92,7 +92,7 @@
         <strong>📺 広告が流れています…</strong><br>
         本編が始まるまでお待ちください。タイマーは本編が始まってから進みます。<br>
         広告が出たら、右下の「スキップ」を押してください（5秒後から表示されます）。<br>
-        <span class="ad-controls-note">下に表示される操作バー（画面の下のほう）で、YouTubeの「スキップ」ボタンを自分で押すことができます。操作バーの部分だけを表示しているので、映像や曲名は見えません。</span><br>
+        <span class="ad-controls-note">画面右下に表示される操作バーで、YouTubeの「スキップ」ボタンを自分で押すことができます。操作バーの右端の部分だけを表示しているので、映像や曲名は見えません。</span><br>
         広告が長く続く場合は、この問題を飛ばすこともできます。<br>
         <button type="button" class="btn small secondary" id="ad-skip-btn">この問題をスキップする</button>
       </div>
@@ -142,7 +142,7 @@
     <button type="button" class="btn secondary" id="back-btn">スタート画面にもどる</button>
   </main>
 
-  <!-- YouTubeプレイヤー（音だけ。広告待ちの間だけ、下の操作バー部分を切り取って画面下部に固定表示する。
+  <!-- YouTubeプレイヤー（音だけ。広告待ちの間だけ、操作バー部分を切り取って固定表示する（PC は画面右下の小さなボックス、スマホは画面下部いっぱい）。
        通常時は画面外（left: -9999px）に置く。プレイヤー自体は 640x360 で作る。
        YouTubeの仕様で 200px x 200px 以上のビューポートが必須のため、1x1 にはしない。
        画面の外に置くのは作成時からで、スタート画面表示中も display:none の中に入れないように
@@ -153,7 +153,7 @@
 </div>
 
 <script src="https://www.youtube.com/iframe_api"></script>
-<script src="playlists.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="playlists.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

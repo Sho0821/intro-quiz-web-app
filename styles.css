@@ -289,29 +289,57 @@ input[type="text"]:focus, textarea:focus { outline: 2px solid var(--accent2); ou
    ※ controls:0 では操作バーとスキップボタン自体が表示されないため、
    プレイヤーは controls:1 で作ること（app.js の playerVars 参照）。
    ※ 以前はページ下部に in-flow で表示していたが、スクロールしないと
-   見えないため、画面下部への固定表示に変更した。 */
+   見えないため、画面下部への固定表示に変更した。
+   ── PC でのサムネ漏れ修正（2026-12-26）──
+   問題：PC ではプレイヤーの幅が画面全体（100vw）になり、16:9 の映像は
+   高さ 360px・幅 640px で中央に寄り、左右に黒帯ができる。従来の全幅の
+   下端 128px の切り取りでは、中央の映像の下半分がそのまま見えてしまい、
+   広告のサムネ（映像）が見えてしまった（スクリーンショットで確認：
+   1883px 幅の画面で映像は中央 610〜1250px 付近、スキップのカウント
+   ダウン文字はプレイヤーの右端付近）。
+   対策（PC・幅 481px 以上のみ）：ストリップを画面右下の幅 360px の
+   小さな浮きボックスにし、iframe を右端揃え（right: 0）で幅 100vw に
+   する。こうすると、ボックスに見えるのはプレイヤーの右端から 360px 分
+   だけになる。スキップボタンとカウントダウン文字はプレイヤーの右端に
+   あるのでボックス内に残り、中央の映像はボックスの左側（見えない部分）
+   に出る。映像の右端は画面幅 W に対して W/2 + 320px の位置にあるため、
+   W が 1360px 以上（＝ W/2 + 320 <= W - 360）なら映像はボックスに
+   まったく入らない。W が 1024〜1360px 程度のノートPCでは、映像の右端
+   がボックスの左端に数十pxだけ重なることがある（best-effort）。
+   幅 100vw の iframe は、ストリップが画面右端にあるからこそ右端揃えで
+   位置が決まる。left: 0 / width: 100% のまま幅だけ狭めると、映像の
+   中央がボックスに入ってしまうので注意。
+   スマホ（幅 480px 以下）は従来どおり全幅表示のまま変えない（下の
+   @media を参照）。 */
 .player-hidden.show-ad-controls {
-  /* 広告待ちの間だけ、画面下部に固定表示する（スクロールしなくても見える）。
-     以前はページの一番下に置いていたため、スクロールしないと操作バーが見えなかった。 */
+  /* 広告待ちの間だけ、画面右下に小さな浮きボックスで固定表示する
+     （スクロールしなくても見える）。PC では映像の中央が入らないよう、
+     右端 360px 分だけを表示する。 */
   position: fixed;
-  left: 0;
   right: 0;
   bottom: 0;
   top: auto;
-  width: 100%;
+  left: auto;
+  width: 360px;
   height: 128px;
   overflow: hidden;
   opacity: 1;
   pointer-events: auto;
-  border-top: 1px solid var(--line);
+  border: 1px solid var(--line);
+  border-right: none;
+  border-bottom: none;
+  border-radius: 12px 0 0 0;
   background: #000;
   z-index: 50;
 }
 .player-hidden.show-ad-controls iframe {
   position: absolute;
-  left: 0;
+  /* 右端揃え：iframe の右端＝ストリップの右端＝画面右端。幅 100vw の
+     プレイヤーのうち、右端 360px 分だけがボックスに見える。 */
+  right: 0;
+  left: auto;
   top: -232px; /* 360px - 128px */
-  width: 100% !important;
+  width: 100vw !important;
   height: 360px !important;
   max-width: none;
 }
@@ -324,6 +352,9 @@ footer { text-align: center; color: var(--muted); font-size: .8rem; margin-top: 
   .card { padding: 16px; }
   /* スマホは操作バーがやや低くなるので、見せる範囲を少し狭くする。
      切り取りは同じ考え方：360px - 112px = -248px だけ上にずらす。 */
-  .player-hidden.show-ad-controls { height: 112px; }
-  .player-hidden.show-ad-controls iframe { top: -248px; }
+  /* スマホは従来どおり全幅表示（PC の右下ボックス化はしない）。
+     デスクトップ側で付けた width: 360px / right: 0 / width: 100vw を
+     ここで全て打ち消す。 */
+  .player-hidden.show-ad-controls { left: 0; right: 0; width: 100%; height: 112px; border: none; border-top: 1px solid var(--line); border-radius: 0; }
+  .player-hidden.show-ad-controls iframe { left: 0; right: auto; top: -248px; width: 100% !important; }
 }
