@@ -1,0 +1,436 @@
+// ============================================================
+// イントロクイズ（1人モード）
+// YouTube IFrame API で音だけ再生し、早押し→自由入力で回答する。
+// オンライン対戦は未実装（スタート画面のボタンは disabled のまま）。
+// ============================================================
+"use strict";
+
+const INTRO_SECONDS = 10;   // イントロ再生時間
+const ANSWER_SECONDS = 20;  // 早押し後の回答制限時間
+const BASE_MAX = 1000;      // 早押し得点の最大（0秒で押したとき）
+const BASE_MIN = 100;       // 早押し得点の最小（10秒ぎりぎりで押したとき）
+const STREAK_BONUS_PER = 100; // 連続正解ボーナス（2連勝で+100、3連勝で+200…）
+
+// ---------- 画面要素 ----------
+const $ = (id) => document.getElementById(id);
+const screens = { start: $("screen-start"), quiz: $("screen-quiz"), result: $("screen-result") };
+
+// ---------- ゲーム状態 ----------
+let player = null;          // YT.Player
+let playerReady = false;
+let playerErrorForCurrent = false;
+let game = null;            // { songs, index, score, streak, bestStreak, results, total }
+let phase = "idle";         // idle | listen | answer | feedback | result
+let timerId = null;
+let phaseEndAt = 0;
+let phaseDurationMs = 0;
+let buzzAtMs = 0;           // イントロ開始からの早押しまでの時間(ms)
+let selectedCount = 10;
+let selectedMode = "preset"; // preset | custom
+
+// ---------- 画面切り替え ----------
+function showScreen(name) {
+  Object.values(screens).forEach((el) => el.classList.add("hidden"));
+  screens[name].classList.remove("hidden");
+}
+
+// ---------- 正規化（表記ゆれ判定） ----------
+// ひらがな・カタカナ同一視、全角→半角、大文字→小文字、スペース・句読点除去
+function normalizeTitle(text) {
+  if (!text) return "";
+  let s = text.normalize("NFKC"); // 全角英数字・全角スペースを半角に
+  s = s.toLowerCase();
+  // カタカナ → ひらがな（ァ〜ヶ、ヴ、ヵ・ヮ など）
+  s = s.replace(/[ァ-ヶ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+  // 長音「ー」は「う/お」への変換が曖昧なため、比較時は除去する
+  // （例：「レモン」「レーモン」のような表記ゆれを吸収する。ただし
+  //  「コー」と「コ」の区別がつかなくなる点は許容する）
+  s = s.replace(/[ー‐―]/g, "");
+  // スペース・句読点・記号類を除去
+  s = s.replace(/[\s　・･.,、。，．!！?？'’"“”()（）\[\]{}「」『』\-－〜~:：;；\/\\|]/g, "");
+  // 濁点・半濁点のついた仮名を分解して比較しやすくする
+  s = s.normalize("NFD").replace(/[\u3099\u309A]/g, "");
+  return s;
+}
+
+function isCorrect(answer, song) {
+  const a = normalizeTitle(answer);
+  if (a.length === 0) return false;
+  // 曲名そのもの、ひらがな読み、別表記のいずれかと一致すれば正解
+  const candidates = [song.title, song.reading].concat(song.aliases || []);
+  return candidates.some((c) => c && normalizeTitle(c) === a);
+}
+
+// ---------- 得点 ----------
+// 早押し得点 = 100 + round(900 × (1 − 早押しまでの秒数 / 10))
+//   0.0秒で押す → 1000点、5.0秒 → 550点、10.0秒 → 100点
+// 連続正解ボーナス = (連続正解数 − 1) × 100
+//   2連勝 → +100、3連勝 → +200、4連勝 → +300…
+function calcScore(buzzSeconds, newStreak) {
+  const clamped = Math.max(0, Math.min(INTRO_SECONDS, buzzSeconds));
+  const base = BASE_MIN + Math.round((BASE_MAX - BASE_MIN) * (1 - clamped / INTRO_SECONDS));
+  const streakBonus = newStreak >= 2 ? (newStreak - 1) * STREAK_BONUS_PER : 0;
+  return { base, streakBonus, total: base + streakBonus };
+}
+
+// ---------- ユーティリティ ----------
+function shuffle(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function extractVideoId(text) {
+  // youtu.be/ID / watch?v=ID / /embed/ID / /shorts/ID / 生のID
+  const m = text.match(/(?:youtu\.be\/|v=|\/embed\/|\/shorts\/|watch\?[^ ]*v=)([A-Za-z0-9_-]{11})/);
+  if (m) return m[1];
+  if (/^[A-Za-z0-9_-]{11}$/.test(text.trim())) return text.trim();
+  return null;
+}
+
+function parseCustomList(rawText) {
+  // 1行 = "URL [曲名]"。曲名がない行は判定できないので除外する。
+  const songs = [];
+  const skipped = [];
+  rawText.split(/\r?\n/).forEach((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const parts = trimmed.split(/\s+/);
+    const videoId = extractVideoId(parts[0]);
+    if (!videoId) { skipped.push(trimmed); return; }
+    const title = parts.slice(1).join(" ").trim();
+    if (!title) { skipped.push(trimmed + "（曲名がありません）"); return; }
+    songs.push({ title, artist: "—", videoId });
+  });
+  return { songs, skipped };
+}
+
+// ---------- スタート画面の状態表示 ----------
+function updateStartInfo() {
+  const presetCount = (typeof PRESET_PLAYLIST !== "undefined" ? PRESET_PLAYLIST.length : 0);
+  $("preset-summary").innerHTML =
+    `プリセットは <strong>${presetCount}曲</strong> です（playlists.js で編集できます）。`;
+  const custom = parseCustomList($("custom-input").value);
+  const playlistUrl = $("playlist-url").value.trim();
+  let customMsg = custom.songs.length > 0
+    ? `自分で作るリスト：<strong>${custom.songs.length}曲</strong> 読み取れました。`
+    : "自分で作るリスト：まだ曲がありません。上の欄に動画URLを貼ってください。";
+  if (custom.skipped.length > 0) {
+    customMsg += `<br>読み取れなかった行：${custom.skipped.length}件（URLか曲名を確認してください）。`;
+  }
+  if (playlistUrl) {
+    customMsg += "<br>※ プレイリストURLからの自動取り込みは未対応です。動画URLを1つずつ貼ってください。";
+  }
+  $("custom-summary").innerHTML = customMsg;
+
+  const pool = selectedMode === "preset" ? presetCount : custom.songs.length;
+  const actual = Math.min(selectedCount, pool);
+  $("count-note").textContent = pool === 0
+    ? "曲が0曲のため、まだスタートできません。"
+    : actual < selectedCount
+      ? `曲が${pool}曲しかないため、今回は${actual}問になります。`
+      : `${actual}問で遊びます。`;
+  $("start-btn").disabled = pool === 0;
+}
+
+// ---------- YouTubeプレイヤー ----------
+function onYouTubeIframeAPIReady() {
+  player = new YT.Player("yt-player", {
+    width: 1,
+    height: 1,
+    playerVars: { playsinline: 1, rel: 0, controls: 0, disablekb: 1, fs: 0, modestbranding: 1 },
+    events: {
+      onReady: () => { playerReady = true; },
+      onStateChange: (e) => {
+        // 再生が始まらない・エラー状態の検出は onError とタイマー側で行う
+        if (e.data === YT.PlayerState.ENDED && phase === "listen") {
+          // 動画が10秒未満で終わってしまった場合などは、残り時間を待たずに不正解扱いにはしない。
+          // タイマーが10秒で切れるまで待つ。
+        }
+      },
+      onError: () => {
+        // 埋め込み禁止・削除・非公開などの動画
+        if (phase === "listen" || phase === "answer") {
+          playerErrorForCurrent = true;
+          stopTimer();
+          stopPlayback();
+          $("player-error").classList.remove("hidden");
+          $("phase-listen").classList.add("hidden");
+          $("phase-answer").classList.add("hidden");
+        }
+      },
+    },
+  });
+}
+window.onYouTubeIframeAPIReady = onYouTubeIframeAPIReady;
+
+function stopPlayback() {
+  try { if (player && playerReady) player.pauseVideo(); } catch (_) { /* ignore */ }
+}
+
+// ---------- タイマー ----------
+function startTimer(durationMs, label, onTimeout) {
+  stopTimer();
+  phaseDurationMs = durationMs;
+  phaseEndAt = Date.now() + durationMs;
+  const fill = $("timer-fill");
+  const secEl = $("timer-sec");
+  $("timer-label").textContent = label;
+  const tick = () => {
+    const remainMs = Math.max(0, phaseEndAt - Date.now());
+    const remainSec = remainMs / 1000;
+    secEl.textContent = remainSec.toFixed(1) + "秒";
+    fill.style.width = (remainMs / phaseDurationMs * 100) + "%";
+    fill.classList.toggle("low", remainSec <= 3);
+    if (remainMs <= 0) {
+      stopTimer();
+      onTimeout();
+    }
+  };
+  tick();
+  timerId = setInterval(tick, 100);
+}
+
+function stopTimer() {
+  if (timerId !== null) { clearInterval(timerId); timerId = null; }
+}
+
+// ---------- ゲーム進行 ----------
+function startGame() {
+  let pool;
+  if (selectedMode === "preset") {
+    pool = PRESET_PLAYLIST.slice();
+  } else {
+    pool = parseCustomList($("custom-input").value).songs;
+  }
+  if (pool.length === 0) { alert("曲がありません。プレイリストを確認してください。"); return; }
+  const total = Math.min(selectedCount, pool.length);
+  game = {
+    songs: shuffle(pool).slice(0, total),
+    index: 0,
+    score: 0,
+    streak: 0,
+    bestStreak: 0,
+    results: [],
+    total,
+  };
+  showScreen("quiz");
+  startQuestion();
+}
+
+function startQuestion() {
+  const song = game.songs[game.index];
+  phase = "listen";
+  playerErrorForCurrent = false;
+  $("player-error").classList.add("hidden");
+  $("phase-listen").classList.remove("hidden");
+  $("phase-answer").classList.add("hidden");
+  $("phase-feedback").classList.add("hidden");
+  $("buzzer-btn").disabled = false;
+  $("answer-input").value = "";
+  $("q-num").textContent = game.index + 1;
+  $("q-total").textContent = game.total;
+  $("score").textContent = game.score;
+  $("streak").textContent = game.streak;
+
+  // 動画を最初から再生（start=0 は loadVideoById の startSeconds で指定）
+  const play = () => {
+    try {
+      player.loadVideoById({ videoId: song.videoId, startSeconds: 0 });
+      player.setVolume(100);
+      player.playVideo();
+    } catch (_) {
+      $("player-error").classList.remove("hidden");
+      $("phase-listen").classList.add("hidden");
+    }
+  };
+  if (player && playerReady) {
+    play();
+  } else {
+    // APIの読み込み待ち（通常はスタートボタンを押すまでに完了している）
+    const wait = setInterval(() => {
+      if (player && playerReady) { clearInterval(wait); play(); }
+    }, 200);
+    setTimeout(() => clearInterval(wait), 5000);
+  }
+
+  const introStartAt = Date.now();
+  startTimer(INTRO_SECONDS * 1000, "イントロ再生中…", () => {
+    // 10秒以内に早押しできなかった → 不正解
+    if (phase !== "listen") return;
+    stopPlayback();
+    finishQuestion({ correct: false, points: 0, base: 0, streakBonus: 0, answer: "", reason: "timeup" });
+  });
+  // 早押しまでの時間を測るための基準時刻を保持
+  buzzAtMs = introStartAt;
+}
+
+function onBuzz() {
+  if (phase !== "listen") return;
+  const buzzSeconds = (Date.now() - buzzAtMs) / 1000;
+  stopTimer();
+  stopPlayback();
+  phase = "answer";
+  $("phase-listen").classList.add("hidden");
+  $("phase-answer").classList.remove("hidden");
+  $("answer-input").focus();
+  startTimer(ANSWER_SECONDS * 1000, "回答時間", () => {
+    // 回答時間切れ → 不正解（入力があっても時間切れは不正解）
+    if (phase !== "answer") return;
+    submitAnswer(buzzSeconds, true);
+  });
+  // 回答ボタンのために buzzSeconds を保持
+  $("submit-btn").dataset.buzzSeconds = String(buzzSeconds);
+}
+
+function submitAnswer(buzzSeconds, timedOut) {
+  if (phase !== "answer") return;
+  const answer = $("answer-input").value.trim();
+  const song = game.songs[game.index];
+  const correct = !timedOut && isCorrect(answer, song);
+  if (correct) {
+    const newStreak = game.streak + 1;
+    const { base, streakBonus, total } = calcScore(buzzSeconds, newStreak);
+    game.streak = newStreak;
+    game.bestStreak = Math.max(game.bestStreak, newStreak);
+    game.score += total;
+    finishQuestion({ correct: true, points: total, base, streakBonus, answer, reason: "answered" });
+  } else {
+    game.streak = 0;
+    finishQuestion({ correct: false, points: 0, base: 0, streakBonus: 0, answer, reason: timedOut ? "answer-timeup" : "wrong" });
+  }
+}
+
+function finishQuestion({ correct, points, base, streakBonus, answer, reason }) {
+  stopTimer();
+  stopPlayback();
+  phase = "feedback";
+  const song = game.songs[game.index];
+  $("phase-listen").classList.add("hidden");
+  $("phase-answer").classList.add("hidden");
+  $("phase-feedback").classList.remove("hidden");
+
+  const mark = $("feedback-mark");
+  mark.textContent = correct ? "⭕ 正解！" : "❌ 不正解";
+  mark.className = "mark " + (correct ? "ok" : "ng");
+  $("feedback-song").textContent = "「" + song.title + "」";
+  $("feedback-artist").textContent = song.artist && song.artist !== "—" ? song.artist : "";
+  const reasonText = reason === "timeup"
+    ? "10秒以内に早押しできませんでした。"
+    : reason === "answer-timeup"
+      ? "回答時間が切れました。"
+      : "";
+  $("feedback-your-answer").textContent =
+    (answer ? "あなたの回答：「" + answer + "」" : "あなたの回答：（未入力）") +
+    (reasonText ? " " + reasonText : "");
+  $("feedback-points").innerHTML = correct
+    ? `＋<strong>${points}</strong>点（早押し ${base}点${streakBonus > 0 ? ` ＋ 連続正解ボーナス ${streakBonus}点` : ""}）`
+    : "＋0点";
+  $("score").textContent = game.score;
+  $("streak").textContent = game.streak;
+  $("next-btn").textContent = game.index + 1 >= game.total ? "結果を見る →" : "次の問題へ →";
+
+  game.results.push({ song, correct, points, answer });
+}
+
+function nextQuestion() {
+  game.index += 1;
+  if (game.index >= game.total) {
+    showResult();
+  } else {
+    startQuestion();
+  }
+}
+
+function skipCurrentQuestion() {
+  // 再生エラー時：不正解として記録し、次へ進む
+  if (phase !== "listen" && phase !== "answer") return;
+  stopTimer();
+  stopPlayback();
+  const song = game.songs[game.index];
+  game.streak = 0;
+  game.results.push({ song, correct: false, points: 0, answer: "（再生エラー）" });
+  game.index += 1;
+  if (game.index >= game.total) showResult(); else startQuestion();
+}
+
+function showResult() {
+  phase = "result";
+  stopTimer();
+  stopPlayback();
+  showScreen("result");
+  const correctCount = game.results.filter((r) => r.correct).length;
+  $("final-score").textContent = game.score;
+  $("final-correct").textContent = correctCount;
+  $("final-total").textContent = game.total;
+  $("final-best-streak").textContent = game.bestStreak;
+  $("result-list").innerHTML = game.results.map((r, i) => {
+    const badge = r.correct
+      ? '<span class="badge-ok">⭕</span>'
+      : '<span class="badge-ng">❌</span>';
+    return `<li><span class="q">第${i + 1}問</span><span class="t">${badge} 「${escapeHtml(r.song.title)}」${r.song.artist && r.song.artist !== "—" ? " / " + escapeHtml(r.song.artist) : ""}</span><span class="p">＋${r.points}点</span></li>`;
+  }).join("");
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// ---------- スタート画面のイベント ----------
+$("mode-preset").addEventListener("click", () => {
+  selectedMode = "preset";
+  $("mode-preset").setAttribute("aria-pressed", "true");
+  $("mode-custom").setAttribute("aria-pressed", "false");
+  $("custom-area").classList.add("hidden");
+  updateStartInfo();
+});
+$("mode-custom").addEventListener("click", () => {
+  selectedMode = "custom";
+  $("mode-custom").setAttribute("aria-pressed", "true");
+  $("mode-preset").setAttribute("aria-pressed", "false");
+  $("custom-area").classList.remove("hidden");
+  updateStartInfo();
+});
+document.querySelectorAll(".count-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    selectedCount = Number(btn.dataset.count);
+    document.querySelectorAll(".count-btn").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+    updateStartInfo();
+  });
+});
+$("custom-input").addEventListener("input", updateStartInfo);
+$("playlist-url").addEventListener("input", updateStartInfo);
+$("start-btn").addEventListener("click", startGame);
+$("online-btn").addEventListener("click", (e) => {
+  e.preventDefault();
+  alert("オンライン対戦は今後のアップデートで追加予定です。");
+});
+
+// ---------- クイズ画面のイベント ----------
+$("buzzer-btn").addEventListener("click", onBuzz);
+$("submit-btn").addEventListener("click", () => {
+  const buzzSeconds = Number($("submit-btn").dataset.buzzSeconds || "0");
+  submitAnswer(buzzSeconds, false);
+});
+$("answer-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    const buzzSeconds = Number($("submit-btn").dataset.buzzSeconds || "0");
+    submitAnswer(buzzSeconds, false);
+  }
+});
+$("next-btn").addEventListener("click", nextQuestion);
+$("skip-btn").addEventListener("click", skipCurrentQuestion);
+
+// ---------- 結果画面のイベント ----------
+$("again-btn").addEventListener("click", startGame);
+$("back-btn").addEventListener("click", () => {
+  phase = "idle";
+  showScreen("start");
+  updateStartInfo();
+});
+
+// 初期表示
+updateStartInfo();

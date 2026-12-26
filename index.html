@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>イントロクイズ | 1人モード</title>
+<meta name="description" content="YouTubeの楽曲のイントロを聴いて曲名を当てる、早押しイントロクイズ。1人モード。">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo" aria-hidden="true">🎵</div>
+    <h1>イントロクイズ</h1>
+    <p>イントロを聴いて、曲名を当てよう</p>
+  </header>
+
+  <!-- ============ スタート画面 ============ -->
+  <main id="screen-start" class="card">
+    <h2>あそびかた</h2>
+    <ol class="howto">
+      <li>曲のイントロが <strong>10秒</strong> 流れます。映像は出ません、音だけです。</li>
+      <li>わかったら大きな <strong>早押しボタン</strong> を押してください。音楽が止まります。</li>
+      <li>曲名を <strong>20秒以内</strong> に入力して「回答する」を押します。</li>
+      <li>10秒以内に押せなかったら、その問題は不正解です。</li>
+      <li>早いほど高得点！連続正解でボーナスがつきます。</li>
+    </ol>
+    <p class="note">正解は曲名だけです。アーティスト名は不要です。ひらがな・カタカナ、スペース、大文字・小文字の違いは気にしなくてOKです。</p>
+
+    <div class="field">
+      <label>プレイリスト</label>
+      <div class="seg" role="group" aria-label="プレイリスト選択">
+        <button type="button" id="mode-preset" aria-pressed="true">プリセット</button>
+        <button type="button" id="mode-custom" aria-pressed="false">自分で作る</button>
+      </div>
+      <p class="playlist-summary" id="preset-summary"></p>
+    </div>
+
+    <div class="field hidden" id="custom-area">
+      <label for="custom-input">YouTube動画のURL（1行に1つ）</label>
+      <textarea id="custom-input" placeholder="例：&#10;https://www.youtube.com/watch?v=x8VYWazR5mE&#10;https://www.youtube.com/watch?v=SqcY0GlETg"></textarea>
+      <p class="hint">1行に1つの動画URLを貼ってください。曲名がわかる場合は「URL 曲名」のように、URLのあとに半角スペースをあけて曲名を書くと、その曲名が正解になります。曲名を書かない場合は、その問題は判定できないため出題から外されます。</p>
+      <label for="playlist-url" style="margin-top:12px;">YouTubeプレイリストのURL / ID</label>
+      <input type="text" id="playlist-url" placeholder="例：https://www.youtube.com/playlist?list=PLxxxx">
+      <p class="hint">※ 今のバージョンでは、プレイリストURLだけから曲を自動で取り出すことはできません（APIキーがないため）。プレイリストを使う場合は、上の欄に動画のURLを1つずつ貼ってください。</p>
+      <p class="playlist-summary" id="custom-summary"></p>
+    </div>
+
+    <div class="field">
+      <label>問題数</label>
+      <div class="seg" role="group" aria-label="問題数">
+        <button type="button" class="count-btn" data-count="5" aria-pressed="false">5問</button>
+        <button type="button" class="count-btn" data-count="10" aria-pressed="true">10問</button>
+        <button type="button" class="count-btn" data-count="15" aria-pressed="false">15問</button>
+        <button type="button" class="count-btn" data-count="20" aria-pressed="false">20問</button>
+      </div>
+      <p class="playlist-summary" id="count-note"></p>
+    </div>
+
+    <button type="button" class="btn" id="start-btn">▶ ゲームスタート</button>
+    <button type="button" class="btn btn-online" id="online-btn" disabled title="オンライン対戦は今後のアップデートで追加予定です">オンライン対戦（準備中）</button>
+    <p class="note" style="text-align:center;">オンライン対戦は今後のアップデートで追加予定です。</p>
+  </main>
+
+  <!-- ============ クイズ画面 ============ -->
+  <main id="screen-quiz" class="card hidden">
+    <div class="status">
+      <span class="pill">第 <strong id="q-num">1</strong> / <strong id="q-total">10</strong> 問</span>
+      <span class="pill">スコア <strong id="score">0</strong></span>
+      <span class="pill streak">🔥 連続正解 <strong id="streak">0</strong></span>
+    </div>
+
+    <div class="timer-wrap">
+      <div class="timer-label"><span id="timer-label">イントロ再生中…</span><span id="timer-sec">10.0秒</span></div>
+      <div class="timer-bar"><div class="timer-fill" id="timer-fill"></div></div>
+    </div>
+
+    <div id="phase-listen">
+      <p class="listen-hint">🎧 曲のイントロが流れています。わかったら押して！</p>
+      <button type="button" class="buzzer" id="buzzer-btn">早押し！</button>
+      <p class="buzzer-sub">10秒以内に押せなかったら不正解になります</p>
+    </div>
+
+    <div id="phase-answer" class="answer-box hidden">
+      <p class="listen-hint">✏️ 曲名を入力してください（20秒以内）</p>
+      <div class="row">
+        <input type="text" id="answer-input" placeholder="曲名を入力" autocomplete="off" enterkeyhint="go">
+        <button type="button" class="btn" id="submit-btn">回答する</button>
+      </div>
+    </div>
+
+    <div id="phase-feedback" class="feedback hidden">
+      <div class="mark" id="feedback-mark">⭕ 正解！</div>
+      <div class="song" id="feedback-song"></div>
+      <div class="artist" id="feedback-artist"></div>
+      <p class="your-answer" id="feedback-your-answer"></p>
+      <p class="points" id="feedback-points"></p>
+      <button type="button" class="btn" id="next-btn">次の問題へ →</button>
+    </div>
+
+    <div class="error hidden" id="player-error">
+      <strong>⚠️ この動画を再生できませんでした。</strong><br>
+      埋め込みが禁止されているか、削除・非公開になっている可能性があります。<br>
+      <button type="button" class="btn small secondary" id="skip-btn">この問題をスキップする</button>
+    </div>
+  </main>
+
+  <!-- ============ 結果画面 ============ -->
+  <main id="screen-result" class="card hidden">
+    <h2 style="text-align:center;">結果発表 🎉</h2>
+    <div class="result-score">合計スコア<strong id="final-score">0</strong></div>
+    <div class="result-stats">
+      <span class="pill">正解 <strong id="final-correct">0</strong> / <strong id="final-total">0</strong> 問</span>
+      <span class="pill">🔥 最高連続正解 <strong id="final-best-streak">0</strong></span>
+    </div>
+    <ul class="result-list" id="result-list"></ul>
+    <button type="button" class="btn" id="again-btn">もう一度あそぶ</button>
+    <button type="button" class="btn secondary" id="back-btn">スタート画面にもどる</button>
+  </main>
+
+  <!-- YouTubeプレイヤー（音だけ。画面には出さない） -->
+  <div class="player-hidden" aria-hidden="true"><div id="yt-player"></div></div>
+
+  <footer>楽曲はYouTubeに投稿された動画を公式の埋め込みプレイヤーで再生しています。</footer>
+</div>
+
+<script src="https://www.youtube.com/iframe_api"></script>
+<script src="playlists.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
