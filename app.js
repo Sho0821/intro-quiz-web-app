@@ -12,10 +12,24 @@ const ANSWER_SECONDS = 20;  // 早押し後の回答制限時間
 // ただし Shorts など短い本編もあるため、15秒経っても判定できなければ
 // タイマーを開始する（フォールバック）。最大30秒待ってダメなら開始する。
 const MAIN_MIN_DURATION = 45; // 秒。本編とみなす最小の動画長
-const AD_WAIT_FALLBACK_MS = 15000;
-const AD_WAIT_MAX_MS = 30000;
+// 広告が2本連続（アドポッド）で流れることがあるため、待ち時間は長めに取る。
+// 1本15秒の広告が2本なら30秒、スキップ不可の長い広告が混ざっても60秒あれば
+// たいてい本編にたどり着く。フォールバックも30秒に延ばした（15秒だと
+// 2本目の広告の再生中にイントロタイマーが始まってしまうため）。
+const AD_WAIT_FALLBACK_MS = 30000;
+const AD_WAIT_MAX_MS = 60000;
+// 最大待ち時間を過ぎても、直近に再生・読み込みの動きがあればエラーにしない。
+// 広告1本目と2本目の合間は一瞬だけ再生状態でなくなるため、その瞬間だけを
+// 見てエラーにすると、広告がまだ続いているのに止まってしまう。
+// この時間だけ何の動きもなければ「本当に再生されていない」とみなす。
+const AD_WAIT_IDLE_ERROR_MS = 10000;
+const AD_WAIT_HARD_MAX_MS = 120000; // これ以上は待たない（再生中なら開始、そうでなければエラー）
+const AD_WAIT_POLL_MS = 100; // 広告待ちの確認間隔。スキップ直後に本編の最初の画面が
+// 操作バーに一瞬映らないよう、短めにしている。
 const ERROR_AUTO_ADVANCE_MS = 3000; // 再生エラー時に自動で次の問題へ進むまでの時間
 const PLAYBACK_WATCHDOG_MS = 8000;  // 再生開始を待つ時間。これを過ぎても再生状態にならなければエラーを出す
+const PLAYBACK_WATCHDOG_RECHECK_MS = 5000; // ウォッチドッグの再確認間隔
+const PLAYBACK_WATCHDOG_RECHECKS = 4; // 再確認の回数（8秒 + 5秒×4回 = 最大28秒まで様子を見る）
 // YouTubeプレイヤーの読み込みを待つ時間。以前は5秒で、遅い回線・初回読み込みでは
 // プレイヤーが間に合わず「読み込めませんでした」になって頻発していた。20秒まで待つ。
 const PLAYER_READY_TIMEOUT_MS = 20000;
@@ -42,6 +56,9 @@ let timerId = null;
 let waitId = null;          // 広告待ちのポーリング用
 let questionToken = 0;      // 古いポーリングが別問題に影響しないための通し番号
 let introStarted = false;   // 10秒タイマーが開始済みか
+let adSeenShortDuration = false; // この問題で広告らしい短い動画長を見たか（本編の画面が
+// 操作バーに映るのを防ぐための判定に使う）
+let adStripHidden = false;  // この問題で操作バーの表示を早めに隠し済みか
 let errorAdvanceId = null;  // 再生エラー時の自動送り用タイマー
 let playbackWatchdogId = null; // 再生開始の監視用タイマー
 let phaseEndAt = 0;
@@ -517,6 +534,13 @@ function onYouTubeIframeAPIReady() {
           // 動画が10秒未満で終わってしまった場合などは、残り時間を待たずに不正解扱いにはしない。
           // タイマーが10秒で切れるまで待つ。
         }
+        // 広告をスキップした直後など、状態が変わったタイミングでも操作バーを隠す。
+        // 本編の読み込みが始まる（BUFFERING / CUED）と同時に隠すことで、
+        // 本編の最初の画面が操作バーに一瞬映るのを防ぐ。
+        if ((e.data === YT.PlayerState.BUFFERING || e.data === YT.PlayerState.CUED)
+          && phase === "listen" && !introStarted) {
+          maybeHideStripForMain();
+        }
       },
       onError: (e) => {
         // 埋め込み禁止・削除・非公開などの動画。広告待ちのポーリングを止め、
@@ -614,6 +638,38 @@ function setAdControlsVisible(visible) {
   if (wrap) wrap.classList.toggle("show-ad-controls", visible);
 }
 
+// 現在の動画の長さ（秒）。広告再生中は広告の長さ、本編の読み込みが始まると
+// 本編の長さを返す。読み込めていないときは 0 を返す。
+function getVideoDuration() {
+  try {
+    if (!player || !playerReady) return 0;
+    const d = player.getDuration();
+    return typeof d === "number" && isFinite(d) ? d : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+// 広告が終わって本編の読み込みが始まったら、操作バーの表示をすぐに隠す。
+// 10秒タイマーの開始（再生開始の確認）は別で、ここでは表示だけを隠す。
+// スキップを押した直後はプレイヤーが BUFFERING になり、本編が PLAYING になる
+// まで少し間がある。その間に操作バーが表示されたままだと本編の最初の画面が
+// 一瞬映って曲が分かってしまうため、動画の長さが本編らしい長さになった
+// 時点（＝本編の読み込みが始まった時点）で隠す。
+// 広告を見たことがある場合だけ隠す：前の問題の長い動画長が残っている状態で
+// 誤って隠すと、広告のスキップボタンが押せなくなるため。
+function maybeHideStripForMain(force = false) {
+  // force=true の場合（広告待ち開始から1秒以上経っている場合）は、広告を
+  // 見ていなくても隠してよい。前の問題の動画長が残っているのは開始直後の
+  // 一瞬だけで、1秒経てば今の問題の動画の長さになっているため。
+  // force=false の場合は、広告を見たことがある場合だけ隠す。
+  if (adStripHidden || (!force && !adSeenShortDuration)) return;
+  if (getVideoDuration() >= MAIN_MIN_DURATION) {
+    adStripHidden = true;
+    setAdControlsVisible(false);
+  }
+}
+
 // 本編が流れているかの目安：再生中で、動画の長さが本編らしい長さであること。
 // 広告再生中は getDuration() が広告の長さ（多くは15秒以下）を返すため、
 // 本編（プリセットは全曲フル尺）と区別できる。ただし YouTube 側の仕様に
@@ -630,15 +686,22 @@ function isMainContentPlaying() {
 }
 
 // 広告が終わって本編が始まるのを待ってから、10秒タイマーを開始する。
-// フォールバック：15秒経っても本編と判定できなければ開始する
-// （短い本編・Shorts などへの配慮）。最大30秒で打ち切る。
+// フォールバック：30秒経っても本編と判定できなければ開始する
+// （短い本編・Shorts などへの配慮。2本目の広告の再生中に始まらないよう
+// 30秒に延ばしてある）。最大60秒まで待つが、広告が2本続く場合など
+// 再生・読み込みの動きがある間はエラーにせず、動きが10秒以上止まった
+// ときだけ「再生が始まりませんでした」とする。
 function waitForMainContent(onReady) {
   clearAdWait();
   const token = questionToken;
   const startedAt = Date.now();
+  let lastActiveAt = Date.now(); // 最後に PLAYING / BUFFERING を確認した時刻
+  adSeenShortDuration = false;
+  adStripHidden = false;
   $("ad-wait").classList.remove("hidden");
   // 広告待ちの間だけ、プレイヤーの下の操作バーを切り取って表示する。
   // ユーザーが YouTube の「スキップ」ボタンを自分で押せるようにするため。
+  // 本編の読み込みが始まったら maybeHideStripForMain() で先に隠す。
   // 本編が始まったら clearAdWait() で隠し状態に戻る。
   setAdControlsVisible(true);
   $("buzzer-btn").disabled = true;
@@ -649,28 +712,48 @@ function waitForMainContent(onReady) {
     if (token !== questionToken || phase !== "listen") { clearAdWait(); return; }
     const elapsed = Date.now() - startedAt;
     let playing = false;
-    try { playing = player && playerReady && player.getPlayerState() === YT.PlayerState.PLAYING; } catch (_) { /* ignore */ }
+    let state = null;
+    try {
+      state = player && playerReady ? player.getPlayerState() : null;
+      playing = state === YT.PlayerState.PLAYING;
+    } catch (_) { /* ignore */ }
+    // 再生中・読み込み中なら「まだ何かが動いている」とみなす。
+    // 広告1本目と2本目の合間は一瞬だけ再生状態でなくなるが、その間も
+    // lastActiveAt は直近のままなので、すぐエラーにはならない。
+    if (playing || state === YT.PlayerState.BUFFERING) lastActiveAt = Date.now();
+    // 広告らしい短い動画長を見たか記録する（操作バーを早めに隠す判定用）。
+    const duration = getVideoDuration();
+    if (duration > 0 && duration < MAIN_MIN_DURATION) adSeenShortDuration = true;
+    // 本編の読み込みが始まったら、再生開始を待たずに操作バーだけ先に隠す。
+    // （スキップ直後に本編の最初の画面が一瞬映るのを防ぐ）
+    // 開始から1秒以上経っていれば、広告を見ていなくても隠してよい。
+    maybeHideStripForMain(elapsed >= 1000);
     // 本編と判定できた、またはフォールバック時間まで再生が続いた
     if (isMainContentPlaying() || (elapsed >= AD_WAIT_FALLBACK_MS && playing)) {
       clearAdWait();
       $("ad-wait").classList.add("hidden");
       onReady();
     } else if (elapsed >= AD_WAIT_MAX_MS) {
-      // 最大待ち時間を過ぎた。再生中なら（長い広告や短い本編として）開始するが、
-      // 再生が始まっていないなら、黙ってイントロタイマーを始めずエラーを出す。
-      clearAdWait();
-      $("ad-wait").classList.add("hidden");
+      // 最大待ち時間を過ぎた。再生中なら（長い広告や短い本編として）開始する。
+      // 再生が始まっていない場合も、直近に動きがあれば広告がまだ続いている
+      // 可能性があるので、動きが止まってから10秒以上経つまでは待ち続ける。
+      // それでも動きがなければ、黙ってイントロタイマーを始めずエラーを出す。
       if (playing) {
+        clearAdWait();
+        $("ad-wait").classList.add("hidden");
         onReady();
-      } else {
+      } else if (elapsed >= AD_WAIT_HARD_MAX_MS || Date.now() - lastActiveAt >= AD_WAIT_IDLE_ERROR_MS) {
+        clearAdWait();
+        $("ad-wait").classList.add("hidden");
         showPlaybackError("再生が始まりませんでした。ネットワーク接続を確認するか、もう一度お試しください。", { autoAdvance: false });
       }
+      // （上記のどれにも当てはまらなければ、何もせずポーリングを続ける）
     }
   };
-  // すぐに1回確認し、以降250msごとに確認する
+  // すぐに1回確認し、以降100msごとに確認する（スキップ直後の映り込みを短くするため）
   check();
   if (phase === "listen" && !introStarted) {
-    waitId = setInterval(check, 250);
+    waitId = setInterval(check, AD_WAIT_POLL_MS);
   }
 }
 
@@ -846,15 +929,26 @@ function startQuestion() {
     }
     // 再生ウォッチドッグ：数秒経っても再生状態にならなければ、
     // 黙って待ち続けずエラーを出す（自動再生がブロックされた場合など）。
+    // ただし広告が2本続く場合、1本目と2本目の合間は一瞬だけ再生状態でなく
+    // なるため、1回の確認だけでエラーにしない。数秒後に再確認し、
+    // それでも再生・読み込みの動きがなければ初めてエラーを出す。
+    // イントロが始まったら（広告が終わって本編が流れたら）監視は不要。
     clearPlaybackWatchdog();
-    playbackWatchdogId = setTimeout(() => {
-      if (phase !== "listen" || introStarted) return;
-      let state = null;
-      try { state = player && playerReady ? player.getPlayerState() : null; } catch (_) { /* ignore */ }
-      if (state !== YT.PlayerState.PLAYING && state !== YT.PlayerState.BUFFERING) {
-        showPlaybackError("音声が再生できませんでした。ネットワーク接続を確認するか、もう一度お試しください。", { autoAdvance: false });
-      }
-    }, PLAYBACK_WATCHDOG_MS);
+    const armWatchdog = (remainingRechecks, delayMs) => {
+      clearPlaybackWatchdog();
+      playbackWatchdogId = setTimeout(() => {
+        if (phase !== "listen" || introStarted) return;
+        let state = null;
+        try { state = player && playerReady ? player.getPlayerState() : null; } catch (_) { /* ignore */ }
+        if (state === YT.PlayerState.PLAYING || state === YT.PlayerState.BUFFERING) return;
+        if (remainingRechecks > 0) {
+          armWatchdog(remainingRechecks - 1, PLAYBACK_WATCHDOG_RECHECK_MS);
+        } else {
+          showPlaybackError("音声が再生できませんでした。ネットワーク接続を確認するか、もう一度お試しください。", { autoAdvance: false });
+        }
+      }, delayMs);
+    };
+    armWatchdog(PLAYBACK_WATCHDOG_RECHECKS, PLAYBACK_WATCHDOG_MS);
     startAdWait();
   };
   if (player && playerReady) {
