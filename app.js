@@ -50,8 +50,8 @@ let playerErrorForCurrent = false;
 let playerNotReadyError = false; // 直近のエラーが「プレイヤー未準備」によるものか（準備できたら自動復帰する）
 let playerLoadGaveUp = false;    // iframe_api の再読み込みを諦めたか（スタートボタンは押せるようにする）
 let apiLoadRetries = 0;          // iframe_api の再読み込み回数
-let game = null;            // { songs, index, score, streak, bestStreak, results, total }
-let phase = "idle";         // idle | listen | answer | feedback | result
+let game = null;            // { songs, spares, index, score, streak, bestStreak, results, skipped, total }
+let phase = "idle";         // idle | listen | answer | feedback | result | skipping
 let timerId = null;
 let waitId = null;          // 広告待ちのポーリング用
 let questionToken = 0;      // 古いポーリングが別問題に影響しないための通し番号
@@ -264,6 +264,18 @@ async function resolvePlaylistTitles(videoIds, onProgress) {
       }
     }));
     if (onProgress) onProgress(Math.min(i + 5, missing.length), missing.length);
+  }
+}
+
+// oEmbedで取得済みのタイトルを曲に反映する（未取得なら何もしない）。
+function applyCachedTitle(song) {
+  if (!song || !song.needsTitle) return;
+  const cached = customTitleCache.get(song.videoId);
+  if (cached) {
+    song.title = cached.title;
+    song.artist = cached.artist;
+    song.aliases = cached.aliases || [];
+    song.needsTitle = false;
   }
 }
 
@@ -814,10 +826,10 @@ function stopTimer() {
 // startQuestion / waitForMainContent / handlePlayerError を使うため、
 // プレイリストURLから読んだ曲にもそのまま適用される。
 async function startGame() {
-  let pool;
-  let preselected = null;
+  let shuffled;
   if (selectedMode === "preset") {
-    pool = getSelectedPreset().songs.slice();
+    // プリセットの全曲を1回だけシャッフルし、先頭から出題、残りを予備にする。
+    shuffled = shuffle(getSelectedPreset().songs.slice());
   } else {
     // プレイリストURLが入力されていて、まだ読み込んでいなければ先に読む。
     // 読み込み中の場合は、完了（またはタイムアウト）まで最大12秒待つ。
@@ -840,31 +852,37 @@ async function startGame() {
     ]);
     const combined = getCustomPool();
     if (combined.length === 0) { alert("曲がありません。プレイリストを確認してください。"); return; }
-    // 出題する曲をここで決めて、その曲だけタイトル取得を待つ
+    // カスタムの全曲を1回だけシャッフルし、先頭から出題、残りを予備にする。
+    // （出題曲と予備が重ならないよう、ここで一度だけ分ける）
+    shuffled = shuffle(combined);
+    const total0 = Math.min(selectedCount, shuffled.length);
+    // 出題する曲だけタイトル取得を待つ
     // （プレイリスト全体のタイトル取得を待つと、曲数が多いときに遅くなるため）
-    preselected = shuffle(combined).slice(0, Math.min(selectedCount, combined.length));
+    const preselected = shuffled.slice(0, total0);
     const need = [...new Set(preselected.filter((s) => s.needsTitle).map((s) => s.videoId))];
     if (need.length > 0) {
       await Promise.race([
         resolvePlaylistTitles(need),
         new Promise((resolve) => setTimeout(resolve, 6000)),
       ]);
-      preselected.forEach((s) => {
-        const cached = customTitleCache.get(s.videoId);
-        if (cached && s.needsTitle) {
-          s.title = cached.title;
-          s.artist = cached.artist;
-          s.aliases = cached.aliases || [];
-          s.needsTitle = false;
-        }
+      preselected.forEach((s) => applyCachedTitle(s));
+    }
+    // 予備の曲のタイトルも裏で取得しておく（開始は待たない）。
+    // スキップで予備を出すときにタイトルがまだ無ければ、その場で短時間だけ待つ。
+    const spareNeed = [...new Set(shuffled.slice(total0).filter((s) => s.needsTitle).map((s) => s.videoId))];
+    if (spareNeed.length > 0) {
+      resolvePlaylistTitles(spareNeed).then(() => {
+        if (game && game.spares) game.spares.forEach((s) => applyCachedTitle(s));
       });
     }
-    pool = preselected;
   }
-  if (pool.length === 0) { alert("曲がありません。プレイリストを確認してください。"); return; }
-  const total = Math.min(selectedCount, pool.length);
+  if (shuffled.length === 0) { alert("曲がありません。プレイリストを確認してください。"); return; }
+  const total = Math.min(selectedCount, shuffled.length);
   game = {
-    songs: preselected ? preselected.slice(0, total) : shuffle(pool).slice(0, total),
+    // 出題曲と予備は1回のシャッフルで分けたので重ならない。
+    // スキップした曲は捨てるだけで、予備から次を出す（同じ曲は二度出ない）。
+    songs: shuffled.slice(0, total),
+    spares: shuffled.slice(total),
     index: 0,
     score: 0,
     streak: 0,
@@ -1064,11 +1082,16 @@ function nextQuestion() {
   }
 }
 
-function skipCurrentQuestion() {
+async function skipCurrentQuestion() {
   // スキップはノーカン：不正解として記録せず、連続正解も切らない。
   // 再生エラー時の自動送りも同じ扱い（壊れた動画で損をしないため）。
-  // 曲名は表示せず、そのまま次へ進む。
+  // 曲名は表示せず、予備の曲があれば同じ第X問として代わりの曲を出す
+  // （スキップした曲は捨て、二度と出ない）。予備がなければ従来通り
+  // そのまま次へ進む（数えた問題数は減る）。
   if (phase !== "listen" && phase !== "answer" && phase !== "error") return;
+  // タイトル取得待ちの間に二重にスキップされないよう、遷移中の状態にする。
+  // startQuestion() が phase を "listen" に戻す。
+  phase = "skipping";
   clearErrorAdvance();
   clearPlaybackWatchdog();
   stopTimer();
@@ -1076,6 +1099,22 @@ function skipCurrentQuestion() {
   stopPlayback();
   $("player-error").classList.add("hidden");
   game.skipped += 1;
+  if (game.spares.length > 0) {
+    const spare = game.spares.shift();
+    if (spare.needsTitle) {
+      // タイトルがまだ取得できていなければ短時間だけ待つ（最大3秒）。
+      // 取得できなくても仮タイトルで出題する（従来のカスタム曲と同じ扱い）。
+      await Promise.race([
+        resolvePlaylistTitles([spare.videoId]),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
+      applyCachedTitle(spare);
+    }
+    // 同じ index のまま差し替えるので「第X/10問」の番号は変わらない。
+    game.songs[game.index] = spare;
+    startQuestion();
+    return;
+  }
   game.index += 1;
   if (game.index >= game.total) showResult(); else startQuestion();
 }
