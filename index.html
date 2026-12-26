@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>イントロクイズ | 1人モード</title>
 <meta name="description" content="YouTubeの楽曲のイントロを聴いて曲名を当てる、早押しイントロクイズ。1人モード。">
-<link rel="stylesheet" href="styles.css?v=7">
+<link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
 <div class="wrap">
@@ -147,7 +147,7 @@
        YouTubeの仕様で 200px x 200px 以上のビューポートが必須のため、1x1 にはしない。
        画面の外に置くのは作成時からで、スタート画面表示中も display:none の中に入れないように
        ここ（各画面の外）に置く） -->
-  <div class="player-hidden" id="player-wrap" aria-hidden="true"><div id="yt-player"></div></div>
+  <div class="player-hidden" id="player-wrap" aria-hidden="true"><div id="yt-player"></div><div class="ad-thumb-cover" aria-hidden="true"></div></div>
 
   <footer>楽曲はYouTubeに投稿された動画を公式の埋め込みプレイヤーで再生しています。</footer>
 </div>
@@ -162,7 +162,7 @@
   window.onYouTubeIframeAPIReady = function () { window.__ytApiReadyFired = true; };
 </script>
 <script src="https://www.youtube.com/iframe_api"></script>
-<script src="playlists.js?v=7"></script>
-<script src="app.js?v=7"></script>
+<script src="playlists.js?v=8"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>

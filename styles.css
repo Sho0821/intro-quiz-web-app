@@ -343,6 +343,26 @@ input[type="text"]:focus, textarea:focus { outline: 2px solid var(--accent2); ou
   height: 360px !important;
   max-width: none;
 }
+/* スキップボタン横の小さなサムネを隠す黒い覆い（PCのみ）。
+   スキップのカウントダウン文字の右隣には、広告の小さなサムネ（16:9）
+   が付いている。ストリップ（360x128）の実測値：カウントダウン文字の
+   右端は x=271、サムネの左端は x=282・右端は約 x=348、縦は y=68〜102。
+   文字とサムネの隙間は 10px しかないので、覆いの左端を x=276（幅 84px）
+   に置いてその隙間の真ん中で分ける。スキップボタンはカウントダウン文字
+   と同じ場所に現れる（同じボタンの表示が切り替わるだけ）ので、文字が
+   見えていればボタンも見えて押せる。覆いは iframe の上に重ねるので、
+   サムネへの誤タップ（広告主のページへ飛ぶ）も防げる。右端の音量・
+   全画面ボタンなども一緒に隠れるが、広告待ちの間は不要。
+   スマホは従来どおり覆いなし（下の @media で display:none）。 */
+.player-hidden.show-ad-controls .ad-thumb-cover {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 84px;
+  height: 100%;
+  background: #000;
+  z-index: 2;
+}
 
 footer { text-align: center; color: var(--muted); font-size: .8rem; margin-top: 24px; }
 
@@ -357,4 +377,6 @@ footer { text-align: center; color: var(--muted); font-size: .8rem; margin-top: 
      ここで全て打ち消す。 */
   .player-hidden.show-ad-controls { left: 0; right: 0; width: 100%; height: 112px; border: none; border-top: 1px solid var(--line); border-radius: 0; }
   .player-hidden.show-ad-controls iframe { left: 0; right: auto; top: -248px; width: 100% !important; }
+  /* スマホはサムネ隠しの覆いを使わない（PC の問題のため）。 */
+  .player-hidden.show-ad-controls .ad-thumb-cover { display: none; }
 }
