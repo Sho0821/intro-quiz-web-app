@@ -42,6 +42,15 @@ let phaseDurationMs = 0;
 let buzzAtMs = 0;           // イントロ開始からの早押しまでの時間(ms)
 let selectedCount = 10;
 let selectedMode = "preset"; // preset | custom
+let selectedPresetId = "jpop"; // jpop | gakumas
+
+// 選択中のプリセット（PRESETS が無い古い playlists.js でも動くようフォールバックあり）
+function getSelectedPreset() {
+  if (typeof PRESETS !== "undefined" && Array.isArray(PRESETS)) {
+    return PRESETS.find((p) => p.id === selectedPresetId) || PRESETS[0];
+  }
+  return { id: "jpop", name: "プリセット", description: "", songs: (typeof PRESET_PLAYLIST !== "undefined" ? PRESET_PLAYLIST : []) };
+}
 
 // ---------- 画面切り替え ----------
 function showScreen(name) {
@@ -392,9 +401,10 @@ function parseCustomList(rawText) {
 
 // ---------- スタート画面の状態表示 ----------
 function updateStartInfo() {
-  const presetCount = (typeof PRESET_PLAYLIST !== "undefined" ? PRESET_PLAYLIST.length : 0);
+  const preset = getSelectedPreset();
+  const presetCount = preset.songs.length;
   $("preset-summary").innerHTML =
-    `プリセットは <strong>${presetCount}曲</strong> です（playlists.js で編集できます）。`;
+    `${escapeHtml(preset.name)}：<strong>${presetCount}曲</strong> です${preset.description ? `（${escapeHtml(preset.description)}）` : ""}。`;
   const custom = parseCustomList($("custom-input").value);
   const customSongs = getCustomPool();
   const pendingTitles = customSongs.filter((s) => s.needsTitle).length;
@@ -652,7 +662,7 @@ async function startGame() {
   let pool;
   let preselected = null;
   if (selectedMode === "preset") {
-    pool = PRESET_PLAYLIST.slice();
+    pool = getSelectedPreset().songs.slice();
   } else {
     // プレイリストURLが入力されていて、まだ読み込んでいなければ先に読む。
     // 読み込み中の場合は、完了（またはタイムアウト）まで最大12秒待つ。
@@ -917,6 +927,7 @@ $("mode-preset").addEventListener("click", () => {
   $("mode-preset").setAttribute("aria-pressed", "true");
   $("mode-custom").setAttribute("aria-pressed", "false");
   $("custom-area").classList.add("hidden");
+  $("preset-area").classList.remove("hidden");
   updateStartInfo();
 });
 $("mode-custom").addEventListener("click", () => {
@@ -924,9 +935,17 @@ $("mode-custom").addEventListener("click", () => {
   $("mode-custom").setAttribute("aria-pressed", "true");
   $("mode-preset").setAttribute("aria-pressed", "false");
   $("custom-area").classList.remove("hidden");
+  $("preset-area").classList.add("hidden");
   updateStartInfo();
   scheduleCustomTitleResolve();
   schedulePlaylistLoad();
+});
+document.querySelectorAll(".preset-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    selectedPresetId = btn.dataset.preset;
+    document.querySelectorAll(".preset-btn").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+    updateStartInfo();
+  });
 });
 document.querySelectorAll(".count-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
