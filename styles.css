@@ -371,6 +371,10 @@ input[type="text"]:focus, textarea:focus { outline: 2px solid var(--accent2); ou
   z-index: 2;
 }
 
+/* スマホのストリップ上部の映像隠し。PCでは使わない（下の @media で
+   スマホの show-ad-controls 時にだけ表示する）。 */
+.ad-video-cover { display: none; }
+
 footer { text-align: center; color: var(--muted); font-size: .8rem; margin-top: 24px; }
 
 @media (max-width: 480px) {
@@ -384,6 +388,22 @@ footer { text-align: center; color: var(--muted); font-size: .8rem; margin-top: 
      ここで全て打ち消す。 */
   .player-hidden.show-ad-controls { left: 0; right: 0; width: 100%; height: 112px; border: none; border-top: 1px solid var(--line); border-radius: 0; }
   .player-hidden.show-ad-controls iframe { left: 0; right: auto; top: -248px; width: 100% !important; }
-  /* スマホはサムネ隠しの覆いを使わない（PC の問題のため）。 */
+/* スマホはサムネ隠しの覆いを使わない（PC の問題のため）。 */
   .player-hidden.show-ad-controls .ad-thumb-cover { display: none; }
+  /* スマホのストリップ上部の映像隠し：ストリップ（全幅・高さ112px）の
+     上部は映像そのものが背景として見えており、広告が終わった瞬間に本編の
+     最初の画面がそこに映って曲が分かってしまう。実測（iPhoneのスクリーン
+     ショット 1179x2556、DPR=3でCSS pxに換算）：ストリップの上端 y=1929、
+     映像→黒い操作バー部分の境目 y=2055、Safariツールバーの上端 y=2310。
+     つまり映像が見えているのはストリップ上部の (2055-1929)/3 = 42px 分で、
+     その下は「スポンサー・0:03」などの文字がある黒い操作バー部分（同実測で
+     y=2180〜2230、ストリップ上端から約84〜100px）。
+     スキップのカウントダウン／ボタンはプレイヤーの下端から約32〜58pxの位置
+     （ストリップ上端からは約54〜80px）、操作バーは下端から約0〜40pxなので、
+     上部52pxだけを黒く覆えば映像（42px）を余裕10pxで隠しつつ、スキップ
+     ボタン（54px〜）と操作バーはそのまま見えて押せる。覆いは
+     pointer-events:none にして、タップが下のスキップボタンに届くのを
+     妨げない。広告待ちの間だけ表示され、通常時は画面外のラッパーと一緒に
+     隠れる。PCでは使わない（PCは右端360pxの切り取り＋.ad-thumb-cover）。 */
+  .player-hidden.show-ad-controls .ad-video-cover { display: block; position: absolute; top: 0; left: 0; width: 100%; height: 52px; background: #000; z-index: 2; pointer-events: none; }
 }
