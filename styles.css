@@ -76,6 +76,25 @@ h3 { margin: 18px 0 8px; font-size: 1rem; color: var(--accent2); }
   font-weight: bold;
 }
 
+/* プリセット選択は、選ばれていることが一目で分かるようにする。
+   選択中のボタンにはチェックマークを付け、背景もはっきり変える。
+   （2026-12-26：ボタンが反応していないように見えた、という報告への対策。
+   コード上は選択自体は動いていたが、表示が分かりにくかった可能性がある） */
+.preset-btn[aria-pressed="true"] {
+  border-color: var(--accent2);
+  background: #4a3d16;
+  color: var(--accent2);
+  font-weight: bold;
+  box-shadow: 0 0 0 2px var(--accent2) inset;
+}
+.preset-btn[aria-pressed="true"]::before {
+  content: "✓ ";
+}
+#preset-summary {
+  font-weight: bold;
+  color: var(--text);
+}
+
 textarea {
   width: 100%;
   min-height: 110px;

@@ -36,7 +36,7 @@ const PRESETS = [
   {
     id: "gakumas",
     name: "学園アイドルマスター",
-    description: "初星学園 公式YouTubeチャンネルのリリース曲（MV・リリックビデオ）。インストゥルメンタル版は含みません。",
+    description: "初星学園 公式YouTubeチャンネルのリリース曲（MV・リリックビデオ＋Topicチャンネルの音源）。インストゥルメンタル版は含みません。",
     songs: [
       { title: "海奏ララバイ", artist: "秦谷美鈴", videoId: "MRIGyEg6qps", reading: "かいそうららばい" },
       { title: "アンバランス", artist: "有村麻央・雨夜燕", videoId: "kMGWOyHvOi0", reading: "あんばらんす" },
@@ -105,6 +105,21 @@ const PRESETS = [
       { title: "世界一可愛い私", artist: "藤田ことね", videoId: "cHaEJgn4HYc", reading: "せかいいちかわいいわたし" },
       { title: "Luna say maybe", artist: "月村手毬", videoId: "Sq5Dj0U06vQ", reading: "るなせいめいびー" },
       { title: "Fighting My Way", artist: "花海咲季", videoId: "T1GK55fsIhw", reading: "ふぁいてぃんぐまいうぇい" },
+      // --- 音源のみ（Hatsuboshi Gakuen - Topic）の追加曲（2026-12-26） ---
+      // MVではなく公式の音源動画（Topicチャンネル）。全曲oEmbedで存在確認済み。
+      { title: "初", artist: "花海咲季・月村手毬・藤田ことね", videoId: "w-3PTQLwj4w", reading: "はじめ" },
+      { title: "アイヴイ", artist: "月村手毬", videoId: "u-YomJhPSN4", reading: "あいゔぃ" },
+      { title: "Yellow Big Bang！", artist: "藤田ことね", videoId: "aL7xXuf7g1w", reading: "いえろーびっぐばん" },
+      { title: "Boom Boom Pow", artist: "花海咲季", videoId: "hORfx2kCoDI", reading: "ぶーむぶーむぱう" },
+      { title: "コントラスト", artist: "篠澤広", videoId: "4a6oeXjh8-E", reading: "こんとらすと" },
+      { title: "日々、発見的ステップ！", artist: "倉本千奈", videoId: "scgbx2NKyjY", reading: "ひびはっけんてきすてっぷ" },
+      { title: "Feel Jewel Dream", artist: "初星学園", videoId: "Ah6qBoXzqEU", reading: "ふぃーるじゅえるどりーむ" },
+      { title: "L.U.V", artist: "姫崎莉波", videoId: "CQ-pxYTwCoI", reading: "えるゆーゔぃ" },
+      { title: "カクシタワタシ", artist: "紫雲清夏", videoId: "SqTcK3wLRoo", reading: "かくしたわたし" },
+      { title: "極光", artist: "葛城リーリヤ", videoId: "7ANTx8MZp68", reading: "きょっこう" },
+      { title: "Our Chant", artist: "十王星南", videoId: "CNPSxUiqcpA", reading: "あわーちゃんと" },
+      { title: "メクルメ", artist: "初星学園", videoId: "vG5_bwL7UkI", reading: "めくるめ" },
+      { title: "Sweet Magic", artist: "初星学園", videoId: "IsJ973R86Lo", reading: "すうぃーとまじっく" },
     ],
   },
 ];

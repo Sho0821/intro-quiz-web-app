@@ -400,7 +400,16 @@ function parseCustomList(rawText) {
 }
 
 // ---------- スタート画面の状態表示 ----------
+// プリセット選択ボタンの表示を選択状態と一致させる。
+// （ボタン側の aria-pressed と selectedPresetId がずれたままにならないようにする）
+function syncPresetButtons() {
+  document.querySelectorAll(".preset-btn").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.preset === selectedPresetId));
+  });
+}
+
 function updateStartInfo() {
+  syncPresetButtons();
   const preset = getSelectedPreset();
   const presetCount = preset.songs.length;
   $("preset-summary").innerHTML =
@@ -940,12 +949,19 @@ $("mode-custom").addEventListener("click", () => {
   scheduleCustomTitleResolve();
   schedulePlaylistLoad();
 });
+function selectPreset(presetId) {
+  if (!presetId) return;
+  selectedPresetId = presetId;
+  updateStartInfo();
+}
 document.querySelectorAll(".preset-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    selectedPresetId = btn.dataset.preset;
-    document.querySelectorAll(".preset-btn").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
-    updateStartInfo();
-  });
+  btn.addEventListener("click", () => selectPreset(btn.dataset.preset));
+});
+// 予備の委譲ハンドラ：直接のリスナーが何らかの理由で登録されなかった場合でも
+// プリセット選択が動くようにする（selectPreset は冪等なので二重実行しても同じ結果になる）。
+document.addEventListener("click", (e) => {
+  const btn = e.target && e.target.closest ? e.target.closest(".preset-btn") : null;
+  if (btn) selectPreset(btn.dataset.preset);
 });
 document.querySelectorAll(".count-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
