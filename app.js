@@ -16,7 +16,11 @@ const AD_WAIT_FALLBACK_MS = 15000;
 const AD_WAIT_MAX_MS = 30000;
 const ERROR_AUTO_ADVANCE_MS = 3000; // 再生エラー時に自動で次の問題へ進むまでの時間
 const PLAYBACK_WATCHDOG_MS = 8000;  // 再生開始を待つ時間。これを過ぎても再生状態にならなければエラーを出す
-const PLAYER_READY_TIMEOUT_MS = 5000; // YouTubeプレイヤーの読み込みを待つ時間
+// YouTubeプレイヤーの読み込みを待つ時間。以前は5秒で、遅い回線・初回読み込みでは
+// プレイヤーが間に合わず「読み込めませんでした」になって頻発していた。20秒まで待つ。
+const PLAYER_READY_TIMEOUT_MS = 20000;
+const API_LOAD_CHECK_MS = 10000;   // iframe_api の読み込み確認間隔
+const API_LOAD_MAX_RETRIES = 2;    // iframe_api の再読み込み回数
 const BASE_MAX = 1000;      // 早押し得点の最大（0秒で押したとき）
 const BASE_MIN = 100;       // 早押し得点の最小（10秒ぎりぎりで押したとき）
 const STREAK_BONUS_PER = 100; // 連続正解ボーナス（2連勝で+100、3連勝で+200…）
@@ -29,6 +33,9 @@ const screens = { start: $("screen-start"), quiz: $("screen-quiz"), result: $("s
 let player = null;          // YT.Player
 let playerReady = false;
 let playerErrorForCurrent = false;
+let playerNotReadyError = false; // 直近のエラーが「プレイヤー未準備」によるものか（準備できたら自動復帰する）
+let playerLoadGaveUp = false;    // iframe_api の再読み込みを諦めたか（スタートボタンは押せるようにする）
+let apiLoadRetries = 0;          // iframe_api の再読み込み回数
 let game = null;            // { songs, index, score, streak, bestStreak, results, total }
 let phase = "idle";         // idle | listen | answer | feedback | result
 let timerId = null;
@@ -287,14 +294,7 @@ async function loadPlaylistById(playlistId) {
   updatePlaylistLoadStatus("プレイリストを読み込んでいます…");
   updateStartInfo();
   // プレイヤーの準備を待つ（cuePlaylist / getPlaylist に必要）
-  const ready = await new Promise((resolve) => {
-    if (player && playerReady) return resolve(true);
-    const start = Date.now();
-    const iv = setInterval(() => {
-      if (player && playerReady) { clearInterval(iv); resolve(true); }
-      else if (Date.now() - start > PLAYER_READY_TIMEOUT_MS) { clearInterval(iv); resolve(false); }
-    }, 200);
-  });
+  const ready = await waitForPlayerReady();
   if (token !== playlistLoadToken) return;
   if (!ready) {
     playlistLoading = false;
@@ -436,16 +436,58 @@ function updateStartInfo() {
 
   const pool = selectedMode === "preset" ? presetCount : customSongs.length;
   const actual = Math.min(selectedCount, pool);
-  $("count-note").textContent = pool === 0
+  let note = pool === 0
     ? "曲が0曲のため、まだスタートできません。"
     : actual < selectedCount
       ? `曲が${pool}曲しかないため、今回は${actual}問になります。`
       : `${actual}問で遊びます。`;
-  $("start-btn").disabled = pool === 0;
+  if (!playerReady && !playerLoadGaveUp) {
+    note += "（YouTubeプレイヤーを読み込み中です。準備ができたらスタートできます）";
+  }
+  $("count-note").textContent = note;
+  // プレイヤーがまだ準備できていない間はスタートできないようにする。
+  // （準備前に始めると、1問目で読み込み待ちのエラーになりやすい）
+  // 読み込みの再試行を諦めた場合は、押せるようにする（押した先で読み込み待ち＋エラー表示になる）。
+  $("start-btn").disabled = pool === 0 || (!playerReady && !playerLoadGaveUp);
+  $("start-btn").textContent = (playerReady || playerLoadGaveUp) ? "▶ ゲームスタート" : "準備中…";
 }
 
 // ---------- YouTubeプレイヤー ----------
+// プレイヤーが準備できるまで待つ。準備できれば true、タイムアウトすれば false。
+function waitForPlayerReady() {
+  return new Promise((resolve) => {
+    if (player && playerReady) return resolve(true);
+    const start = Date.now();
+    const iv = setInterval(() => {
+      if (player && playerReady) { clearInterval(iv); resolve(true); }
+      else if (Date.now() - start > PLAYER_READY_TIMEOUT_MS) { clearInterval(iv); resolve(false); }
+    }, 200);
+  });
+}
+
+// iframe_api の読み込み失敗（ネットワークの一時的な問題など）に備える。
+// YT が使えないまま一定時間経ったら、スクリプトを再読み込みする（最大2回）。
+// 再読み込みしてもダメなら諦めて、スタートボタンは押せるようにする。
+function ensureApiLoaded() {
+  if (player || (typeof YT !== "undefined" && YT.Player)) return;
+  if (apiLoadRetries >= API_LOAD_MAX_RETRIES) {
+    playerLoadGaveUp = true;
+    updateStartInfo();
+    return;
+  }
+  apiLoadRetries += 1;
+  const s = document.createElement("script");
+  s.src = "https://www.youtube.com/iframe_api";
+  s.async = true;
+  document.head.appendChild(s);
+  setTimeout(ensureApiLoaded, API_LOAD_CHECK_MS);
+}
+setTimeout(ensureApiLoaded, API_LOAD_CHECK_MS);
+
 function onYouTubeIframeAPIReady() {
+  // APIスクリプトの再読み込みなどでコールバックが2回呼ばれることがある。
+  // プレイヤーは1つだけ作る。
+  if (player) return;
   // プレイヤーは 640x360 で作る。YouTubeの仕様で、埋め込みプレイヤーは
   // 200px × 200px 以上のビューポートが必須で、1x1 では再生エラーになる。
   // 画面には出さない（CSSで画面外に置く）。controls:1 にしないと操作バー
@@ -458,7 +500,16 @@ function onYouTubeIframeAPIReady() {
     events: {
       onReady: () => {
         playerReady = true;
+        playerLoadGaveUp = false;
         try { player.unMute(); player.setVolume(100); } catch (_) { /* ignore */ }
+        updateStartInfo(); // スタートボタンを有効にする
+        // 「プレイヤーが読み込めない」エラーで止まっていたら、準備できたので自動で再開する。
+        // （エラー表示のまま放置しなくてよいようにする）
+        if (phase === "error" && playerNotReadyError && game) {
+          playerNotReadyError = false;
+          $("player-error").classList.add("hidden");
+          startQuestion();
+        }
       },
       onStateChange: (e) => {
         // 再生が始まらない・エラー状態の検出は onError とタイマー側で行う
@@ -478,7 +529,14 @@ function onYouTubeIframeAPIReady() {
     },
   });
 }
-window.onYouTubeIframeAPIReady = onYouTubeIframeAPIReady;
+// index.html の iframe_api より先に定義したコールバックが既に呼ばれていた
+// （APIの読み込みが app.js より先に終わった場合）か、YT が既に使える場合は、
+// コールバックを待たずにすぐプレイヤーを作る。そうでなければコールバックに登録する。
+if (window.__ytApiReadyFired || (typeof YT !== "undefined" && YT.Player)) {
+  onYouTubeIframeAPIReady();
+} else {
+  window.onYouTubeIframeAPIReady = onYouTubeIframeAPIReady;
+}
 
 function stopPlayback() {
   try { if (player && playerReady) player.pauseVideo(); } catch (_) { /* ignore */ }
@@ -732,8 +790,10 @@ async function startGame() {
 
 function startQuestion() {
   const song = game.songs[game.index];
+  const myToken = ++questionToken; // この問題の通し番号。古い待ち処理が別問題に影響しないようにする
   phase = "listen";
   playerErrorForCurrent = false;
+  playerNotReadyError = false;
   $("player-error").classList.add("hidden");
   $("phase-listen").classList.remove("hidden");
   $("phase-answer").classList.add("hidden");
@@ -745,6 +805,31 @@ function startQuestion() {
   $("q-total").textContent = game.total;
   $("score").textContent = game.score;
   $("streak").textContent = game.streak;
+  // プレイヤー待ちの間は、エラーではなく「読み込み中」だと分かるようにする
+  $("timer-label").textContent = "YouTubeプレイヤーを読み込み中…";
+  $("timer-sec").textContent = "—";
+  $("timer-fill").style.width = "0%";
+
+  // 広告が流れている間はタイマーを進めない。本編が始まってから10秒を測る。
+  // （プレイヤーの準備ができて再生を始めてから呼ぶ）
+  const startAdWait = () => {
+    if (myToken !== questionToken || phase !== "listen") return;
+    introStarted = false;
+    waitForMainContent(() => {
+      if (phase !== "listen") return;
+      introStarted = true;
+      clearPlaybackWatchdog(); // イントロが始まったので監視は不要
+      $("buzzer-btn").disabled = false;
+      const introStartAt = Date.now();
+      buzzAtMs = introStartAt;
+      startTimer(INTRO_SECONDS * 1000, "イントロ再生中…", () => {
+        // 10秒以内に早押しできなかった → 不正解
+        if (phase !== "listen") return;
+        stopPlayback();
+        finishQuestion({ correct: false, points: 0, base: 0, streakBonus: 0, answer: "", reason: "timeup" });
+      });
+    });
+  };
 
   // 動画を最初から再生（start=0 は loadVideoById の startSeconds で指定）
   // 再生は「ゲームスタート」「次の問題へ」などのクリックをきっかけに始める。
@@ -770,40 +855,25 @@ function startQuestion() {
         showPlaybackError("音声が再生できませんでした。ネットワーク接続を確認するか、もう一度お試しください。", { autoAdvance: false });
       }
     }, PLAYBACK_WATCHDOG_MS);
+    startAdWait();
   };
   if (player && playerReady) {
     play();
   } else {
-    // APIの読み込み待ち（通常はスタートボタンを押すまでに完了している）
-    const wait = setInterval(() => {
-      if (player && playerReady) { clearInterval(wait); play(); }
-    }, 200);
-    setTimeout(() => {
-      clearInterval(wait);
-      if ((!player || !playerReady) && phase === "listen") {
-        // プレイヤーが読み込めないまま黙って進まない
+    // APIの読み込み待ち。20秒まで待つ（以前は5秒で、遅い回線だと間に合わず
+    // エラーになっていた）。待っている間は「読み込み中」と表示する。
+    // 20秒経っても準備できなければエラーを出すが、プレイヤーが後から準備
+    // できたら onReady 側で自動的にこの問題を再開する。
+    waitForPlayerReady().then((ready) => {
+      if (myToken !== questionToken || phase !== "listen") return;
+      if (ready) {
+        play();
+      } else {
+        playerNotReadyError = true;
         showPlaybackError("YouTubeプレイヤーを読み込めませんでした。ネットワーク接続を確認してください。", { autoAdvance: false });
       }
-    }, PLAYER_READY_TIMEOUT_MS);
-  }
-
-  // 広告が流れている間はタイマーを進めない。本編が始まってから10秒を測る。
-  questionToken += 1;
-  introStarted = false;
-  waitForMainContent(() => {
-    if (phase !== "listen") return;
-    introStarted = true;
-    clearPlaybackWatchdog(); // イントロが始まったので監視は不要
-    $("buzzer-btn").disabled = false;
-    const introStartAt = Date.now();
-    buzzAtMs = introStartAt;
-    startTimer(INTRO_SECONDS * 1000, "イントロ再生中…", () => {
-      // 10秒以内に早押しできなかった → 不正解
-      if (phase !== "listen") return;
-      stopPlayback();
-      finishQuestion({ correct: false, points: 0, base: 0, streakBonus: 0, answer: "", reason: "timeup" });
     });
-  });
+  }
 }
 
 function onBuzz() {
@@ -1014,7 +1084,23 @@ $("retry-btn").addEventListener("click", () => {
   clearErrorAdvance();
   clearPlaybackWatchdog();
   $("player-error").classList.add("hidden");
-  startQuestion();
+  playerNotReadyError = false;
+  if (player && playerReady) { startQuestion(); return; }
+  // プレイヤーがまだ準備できていない場合は、準備ができるまで待ってから再開する。
+  // （準備できていないのに startQuestion だけ呼ぶと、すぐまた同じエラーになる）
+  const myToken = questionToken;
+  $("timer-label").textContent = "YouTubeプレイヤーを読み込み中…";
+  $("timer-sec").textContent = "—";
+  waitForPlayerReady().then((ready) => {
+    // 待っている間にスキップなどで別の問題に移っていたら、何もしない
+    if (myToken !== questionToken || phase !== "error" || !game) return;
+    if (ready) {
+      startQuestion();
+    } else {
+      playerNotReadyError = true;
+      showPlaybackError("YouTubeプレイヤーを読み込めませんでした。ネットワーク接続を確認してください。", { autoAdvance: false });
+    }
+  });
 });
 
 // ---------- 結果画面のイベント ----------

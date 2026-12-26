@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>イントロクイズ | 1人モード</title>
 <meta name="description" content="YouTubeの楽曲のイントロを聴いて曲名を当てる、早押しイントロクイズ。1人モード。">
-<link rel="stylesheet" href="styles.css?v=6">
+<link rel="stylesheet" href="styles.css?v=7">
 </head>
 <body>
 <div class="wrap">
@@ -152,8 +152,17 @@
   <footer>楽曲はYouTubeに投稿された動画を公式の埋め込みプレイヤーで再生しています。</footer>
 </div>
 
+<script>
+  // YouTube IFrame API は読み込み完了時に window.onYouTubeIframeAPIReady を呼ぶ。
+  // iframe_api の読み込みが app.js より先に終わる（キャッシュ時など）と、
+  // app.js での代入が間に合わずコールバックが呼ばれず、プレイヤーが作られないことがある。
+  // そのため、ここで先にコールバックを定義して「呼ばれた」ことだけ記録しておき、
+  // app.js 側でその記録を見てプレイヤーを作る。
+  window.__ytApiReadyFired = false;
+  window.onYouTubeIframeAPIReady = function () { window.__ytApiReadyFired = true; };
+</script>
 <script src="https://www.youtube.com/iframe_api"></script>
-<script src="playlists.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="playlists.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
