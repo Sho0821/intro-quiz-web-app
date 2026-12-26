@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>イントロクイズ | 1人モード</title>
 <meta name="description" content="YouTubeの楽曲のイントロを聴いて曲名を当てる、早押しイントロクイズ。1人モード。">
-<link rel="stylesheet" href="styles.css?v=10">
+<link rel="stylesheet" href="styles.css?v=11">
 </head>
 <body>
 <div class="wrap">
@@ -93,7 +93,7 @@
         本編が始まるまでお待ちください。タイマーは本編が始まってから進みます。<br>
         広告が出たら、右下の「スキップ」を押してください（5秒後から表示されます）。<br>
         <span class="ad-controls-note">画面右下に表示される操作バーで、YouTubeの「スキップ」ボタンを自分で押すことができます。操作バーの右端の部分だけを表示しているので、映像や曲名は見えません。</span><br>
-        広告が長く続く場合は、この問題を飛ばすこともできます。<br>
+        広告が長く続く場合は、この問題を飛ばすこともできます。スキップはノーカンです（不正解にならず、連続正解も切れません）。<br>
         <button type="button" class="btn small secondary" id="ad-skip-btn">この問題をスキップする</button>
       </div>
       <p class="listen-hint">🎧 曲のイントロが流れています。わかったら押して！</p>
@@ -126,6 +126,7 @@
         <button type="button" class="btn small" id="retry-btn">もう一度再生する</button>
         <button type="button" class="btn small secondary" id="skip-btn">この問題をスキップする</button>
       </div>
+      <span class="skip-note">スキップはノーカンです（不正解にならず、連続正解も切れません）。</span>
     </div>
   </main>
 
@@ -135,6 +136,7 @@
     <div class="result-score">合計スコア<strong id="final-score">0</strong></div>
     <div class="result-stats">
       <span class="pill">正解 <strong id="final-correct">0</strong> / <strong id="final-total">0</strong> 問</span>
+      <span class="pill hidden" id="final-skipped-pill">スキップ <strong id="final-skipped">0</strong> 問（ノーカン）</span>
       <span class="pill">🔥 最高連続正解 <strong id="final-best-streak">0</strong></span>
     </div>
     <ul class="result-list" id="result-list"></ul>
@@ -162,7 +164,7 @@
   window.onYouTubeIframeAPIReady = function () { window.__ytApiReadyFired = true; };
 </script>
 <script src="https://www.youtube.com/iframe_api"></script>
-<script src="playlists.js?v=10"></script>
-<script src="app.js?v=10"></script>
+<script src="playlists.js?v=11"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

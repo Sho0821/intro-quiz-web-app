@@ -870,6 +870,7 @@ async function startGame() {
     streak: 0,
     bestStreak: 0,
     results: [],
+    skipped: 0, // ノーカンで飛ばした問題数（不正解にもならず、連続正解も切れない）
     total,
   };
   showScreen("quiz");
@@ -1051,7 +1052,7 @@ function finishQuestion({ correct, points, base, streakBonus, answer, reason }) 
   $("streak").textContent = game.streak;
   $("next-btn").textContent = game.index + 1 >= game.total ? "結果を見る →" : "次の問題へ →";
 
-  game.results.push({ song, correct, points, answer });
+  game.results.push({ song, correct, points, answer, q: game.index + 1 });
 }
 
 function nextQuestion() {
@@ -1064,8 +1065,9 @@ function nextQuestion() {
 }
 
 function skipCurrentQuestion() {
-  // 再生エラー時・広告が長引くとき：不正解として記録し、次へ進む
-  // （エラー表示中の phase === "error" からも進める）
+  // スキップはノーカン：不正解として記録せず、連続正解も切らない。
+  // 再生エラー時の自動送りも同じ扱い（壊れた動画で損をしないため）。
+  // 曲名は表示せず、そのまま次へ進む。
   if (phase !== "listen" && phase !== "answer" && phase !== "error") return;
   clearErrorAdvance();
   clearPlaybackWatchdog();
@@ -1073,9 +1075,7 @@ function skipCurrentQuestion() {
   clearAdWait();
   stopPlayback();
   $("player-error").classList.add("hidden");
-  const song = game.songs[game.index];
-  game.streak = 0;
-  game.results.push({ song, correct: false, points: 0, answer: "（再生エラー）" });
+  game.skipped += 1;
   game.index += 1;
   if (game.index >= game.total) showResult(); else startQuestion();
 }
@@ -1088,15 +1088,22 @@ function showResult() {
   stopPlayback();
   showScreen("result");
   const correctCount = game.results.filter((r) => r.correct).length;
+  const counted = game.results.length; // スキップした問題は数えない
   $("final-score").textContent = game.score;
   $("final-correct").textContent = correctCount;
-  $("final-total").textContent = game.total;
+  $("final-total").textContent = counted;
   $("final-best-streak").textContent = game.bestStreak;
-  $("result-list").innerHTML = game.results.map((r, i) => {
+  const skippedEl = $("final-skipped");
+  const skippedPill = $("final-skipped-pill");
+  skippedEl.textContent = game.skipped;
+  skippedPill.classList.toggle("hidden", game.skipped === 0);
+  $("result-list").innerHTML = counted === 0
+    ? '<li><span class="t">カウントされた問題がありませんでした（全問スキップ）。</span></li>'
+    : game.results.map((r) => {
     const badge = r.correct
       ? '<span class="badge-ok">⭕</span>'
       : '<span class="badge-ng">❌</span>';
-    return `<li><span class="q">第${i + 1}問</span><span class="t">${badge} 「${escapeHtml(r.song.title)}」${r.song.artist && r.song.artist !== "—" ? " / " + escapeHtml(r.song.artist) : ""}</span><span class="p">＋${r.points}点</span></li>`;
+    return `<li><span class="q">第${r.q}問</span><span class="t">${badge} 「${escapeHtml(r.song.title)}」${r.song.artist && r.song.artist !== "—" ? " / " + escapeHtml(r.song.artist) : ""}</span><span class="p">＋${r.points}点</span></li>`;
   }).join("");
 }
 

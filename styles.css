@@ -237,6 +237,7 @@ input[type="text"]:focus, textarea:focus { outline: 2px solid var(--accent2); ou
   font-size: .95rem;
 }
 .error-countdown { color: var(--muted); font-size: .85rem; }
+.skip-note { color: var(--muted); font-size: .85rem; }
 
 /* 結果画面 */
 .result-score { text-align: center; font-size: 1.1rem; }
