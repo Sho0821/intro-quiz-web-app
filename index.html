@@ -25,6 +25,7 @@
       <li>10秒以内に押せなかったら、その問題は不正解です。</li>
       <li>早いほど高得点！連続正解でボーナスがつきます。</li>
       <li>動画の冒頭に広告が流れる場合、広告の間はタイマーを止めて待ちます。本編が始まってから10秒を測ります。</li>
+      <li>自分で作る場合は、YouTubeプレイリストのURLを貼るだけでOKです。動画URLを1つずつ貼ることもできます。</li>
     </ol>
     <p class="note">正解は曲名だけです。アーティスト名は不要です。ひらがな・カタカナ、スペース、大文字・小文字の違いは気にしなくてOKです。</p>
 
@@ -43,7 +44,9 @@
       <p class="hint">1行に1つの動画URLを貼ってください。曲名はYouTubeから自動で取得します（取得できない場合は仮のタイトルで出題します）。曲名を指定したい場合は「URL 曲名」のように、URLのあとに半角スペースをあけて曲名を書くと、その曲名が正解になります。</p>
       <label for="playlist-url" style="margin-top:12px;">YouTubeプレイリストのURL / ID</label>
       <input type="text" id="playlist-url" placeholder="例：https://www.youtube.com/playlist?list=PLxxxx">
-      <p class="hint">※ 今のバージョンでは、プレイリストURLだけから曲を自動で取り出すことはできません（APIキーがないため）。プレイリストを使う場合は、上の欄に動画のURLを1つずつ貼ってください。</p>
+      <p class="hint">プレイリストのURLを貼るだけで、その中の曲を全部使えます。動画URLを1つずつ貼る必要はありません。非公開のプレイリストは読み込めません。URLを貼ると自動で読み込みます（「プレイリストを読み込む」ボタンでも読み込めます）。</p>
+      <button type="button" class="btn small secondary" id="playlist-load-btn">プレイリストを読み込む</button>
+      <p class="playlist-summary" id="playlist-load-status"></p>
       <p class="playlist-summary" id="custom-summary"></p>
     </div>
 

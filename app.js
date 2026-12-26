@@ -193,6 +193,174 @@ function scheduleCustomTitleResolve() {
   customResolveTimer = setTimeout(() => { resolveCustomTitles(); }, 600);
 }
 
+// ---------- YouTubeプレイリストURLの読み込み（IFrame API のみ・APIキー不要） ----------
+// プレイリストURLから list= ID を抜き出し、player.cuePlaylist() で
+// プレイリストを読み込ませてから player.getPlaylist() で動画ID一覧を取る。
+// cuePlaylist は再生せずに読み込むだけなので、広告や音は流れない。
+// タイトルは oEmbed で取得する（既存のカスタム曲と同じ仕組み・キャッシュ共有）。
+let playlistVideoIds = [];      // 読み込んだプレイリストの動画ID一覧（重複なし）
+let playlistLoadedId = "";      // 読み込み済みのプレイリストID
+let playlistLoadingId = "";     // 読み込み中のプレイリストID
+let playlistLoadError = "";     // 読み込み失敗時のメッセージ
+let playlistLoadToken = 0;      // 途中で別のURLに変わった読み込みを無効化する通し番号
+let playlistLoadTimer = null;   // 入力時のデバウンス用
+let playlistLoading = false;
+
+function extractPlaylistId(text) {
+  if (!text) return null;
+  const t = text.trim();
+  const m = t.match(/[?&]list=([A-Za-z0-9_-]+)/);
+  if (m) return m[1];
+  // youtube.com/playlist/PLxxxx のような形や、IDそのもの
+  const m2 = t.match(/playlist\/([A-Za-z0-9_-]+)/);
+  if (m2) return m2[1];
+  if (/^(PL|OL|UU|RD|FL)[A-Za-z0-9_-]{10,}$/.test(t)) return t;
+  return null;
+}
+
+// 指定した動画IDのタイトルを、最大5件ずつ並行してoEmbedで取得してキャッシュする。
+// 取得できなかったものは、ゲーム開始時に仮タイトルで出題する（ここでは失敗を無視する）。
+async function resolvePlaylistTitles(videoIds, onProgress) {
+  const missing = videoIds.filter((id) => !customTitleCache.has(id));
+  for (let i = 0; i < missing.length; i += 5) {
+    const batch = missing.slice(i, i + 5);
+    await Promise.all(batch.map(async (videoId) => {
+      const info = await fetchOEmbedTitle(videoId);
+      if (info) {
+        customTitleCache.set(videoId, { title: info.title, artist: info.artist, aliases: [info.rawTitle] });
+      }
+    }));
+    if (onProgress) onProgress(Math.min(i + 5, missing.length), missing.length);
+  }
+}
+
+function buildPlaylistSongs(videoIds) {
+  return videoIds.map((videoId) => {
+    const cached = customTitleCache.get(videoId);
+    return {
+      title: cached ? cached.title : `YouTube動画（${videoId}）`,
+      artist: cached ? cached.artist : "—",
+      videoId,
+      aliases: cached ? cached.aliases : [],
+      needsTitle: !cached,
+    };
+  });
+}
+
+// 動画URLを1つずつ貼った曲と、プレイリストURLから読んだ曲を合わせた
+// カスタムモードの出題候補。重複する動画IDは、曲名を指定した
+// 「URL 曲名」の方を優先する。
+function getCustomPool() {
+  const manual = parseCustomList($("custom-input").value).songs;
+  const seen = new Set(manual.map((s) => s.videoId));
+  const fromPlaylist = buildPlaylistSongs(playlistVideoIds).filter((s) => !seen.has(s.videoId));
+  return manual.concat(fromPlaylist);
+}
+
+function updatePlaylistLoadStatus(progressText) {
+  const el = $("playlist-load-status");
+  if (!el) return;
+  if (progressText) { el.textContent = progressText; return; }
+  if (playlistLoadError) { el.textContent = "⚠️ " + playlistLoadError; return; }
+  if (playlistLoading) { el.textContent = "プレイリストを読み込んでいます…"; return; }
+  if (playlistVideoIds.length > 0) {
+    el.textContent = `プレイリスト：${playlistVideoIds.length}曲 読み取れました。`;
+    return;
+  }
+  el.textContent = "";
+}
+
+async function loadPlaylistById(playlistId) {
+  const token = ++playlistLoadToken;
+  playlistLoading = true;
+  playlistLoadingId = playlistId;
+  playlistLoadError = "";
+  updatePlaylistLoadStatus("プレイリストを読み込んでいます…");
+  updateStartInfo();
+  // プレイヤーの準備を待つ（cuePlaylist / getPlaylist に必要）
+  const ready = await new Promise((resolve) => {
+    if (player && playerReady) return resolve(true);
+    const start = Date.now();
+    const iv = setInterval(() => {
+      if (player && playerReady) { clearInterval(iv); resolve(true); }
+      else if (Date.now() - start > PLAYER_READY_TIMEOUT_MS) { clearInterval(iv); resolve(false); }
+    }, 200);
+  });
+  if (token !== playlistLoadToken) return;
+  if (!ready) {
+    playlistLoading = false;
+    playlistLoadingId = "";
+    playlistLoadError = "YouTubeプレイヤーの読み込みに時間がかかっています。少し待ってから「プレイリストを読み込む」を押してください。";
+    updatePlaylistLoadStatus();
+    updateStartInfo();
+    return;
+  }
+  try {
+    // 再生せずに読み込むだけ（広告・音は流れない）
+    player.cuePlaylist({ listType: "playlist", list: playlistId });
+  } catch (_) {
+    playlistLoading = false;
+    playlistLoadingId = "";
+    playlistLoadError = "プレイリストを読み込めませんでした。URL・IDを確認してください。";
+    updatePlaylistLoadStatus();
+    updateStartInfo();
+    return;
+  }
+  // getPlaylist() が動画ID一覧を返すまで待つ
+  const ids = await new Promise((resolve) => {
+    const start = Date.now();
+    const iv = setInterval(() => {
+      let list = null;
+      try { list = player.getPlaylist(); } catch (_) { list = null; }
+      if (Array.isArray(list) && list.length > 0) { clearInterval(iv); resolve(list); }
+      else if (Date.now() - start > 10000) { clearInterval(iv); resolve(null); }
+    }, 300);
+  });
+  if (token !== playlistLoadToken) return;
+  const unique = Array.isArray(ids)
+    ? [...new Set(ids.filter((id) => typeof id === "string" && /^[A-Za-z0-9_-]{11}$/.test(id)))]
+    : [];
+  if (unique.length === 0) {
+    playlistLoading = false;
+    playlistLoadingId = "";
+    playlistLoadError = "プレイリストを読み込めませんでした。非公開・削除されたプレイリストか、URL・IDを確認してください。";
+    updatePlaylistLoadStatus();
+    updateStartInfo();
+    return;
+  }
+  playlistVideoIds = unique;
+  playlistLoadedId = playlistId;
+  playlistLoading = false;
+  playlistLoadingId = "";
+  updatePlaylistLoadStatus();
+  updateStartInfo();
+  // 先頭30曲のタイトルを裏で取得しておく（開始時の待ち時間を短くするため）
+  resolvePlaylistTitles(unique.slice(0, 30)).then(() => {
+    if (token === playlistLoadToken) updateStartInfo();
+  });
+}
+
+function schedulePlaylistLoad() {
+  if (playlistLoadTimer !== null) clearTimeout(playlistLoadTimer);
+  playlistLoadTimer = setTimeout(() => {
+    const id = extractPlaylistId($("playlist-url").value);
+    if (!id) {
+      // URLが消されたら読み込み済みプレイリストも破棄する
+      if ($("playlist-url").value.trim() === "") {
+        playlistVideoIds = [];
+        playlistLoadedId = "";
+        playlistLoadError = "";
+        playlistLoadToken += 1;
+        updatePlaylistLoadStatus();
+        updateStartInfo();
+      }
+      return;
+    }
+    if (id === playlistLoadedId || (playlistLoading && id === playlistLoadingId)) return;
+    loadPlaylistById(id);
+  }, 800);
+}
+
 function parseCustomList(rawText) {
   // 1行 = "URL" または "URL 曲名"。URLだけの行も出題する。
   // 曲名がない行は、oEmbedで取得したタイトル（未取得なら仮タイトル）を使う。
@@ -228,23 +396,26 @@ function updateStartInfo() {
   $("preset-summary").innerHTML =
     `プリセットは <strong>${presetCount}曲</strong> です（playlists.js で編集できます）。`;
   const custom = parseCustomList($("custom-input").value);
-  const playlistUrl = $("playlist-url").value.trim();
-  const pendingTitles = custom.songs.filter((s) => s.needsTitle).length;
-  let customMsg = custom.songs.length > 0
-    ? `自分で作るリスト：<strong>${custom.songs.length}曲</strong> 読み取れました。`
-    : "自分で作るリスト：まだ曲がありません。上の欄に動画URLを貼ってください。";
+  const customSongs = getCustomPool();
+  const pendingTitles = customSongs.filter((s) => s.needsTitle).length;
+  let customMsg = customSongs.length > 0
+    ? `自分で作るリスト：<strong>${customSongs.length}曲</strong> 読み取れました。`
+    : "自分で作るリスト：まだ曲がありません。プレイリストのURLを貼るか、上の欄に動画URLを貼ってください。";
   if (pendingTitles > 0) {
     customMsg += `（タイトル取得中：${pendingTitles}曲。しばらくすると曲名が表示されます）`;
   }
   if (custom.skipped.length > 0) {
     customMsg += `<br>読み取れなかった行：${custom.skipped.length}件（URLか曲名を確認してください）。`;
   }
-  if (playlistUrl) {
-    customMsg += "<br>※ プレイリストURLからの自動取り込みは未対応です。動画URLを1つずつ貼ってください。";
+  if (playlistVideoIds.length > 0) {
+    customMsg += `<br>プレイリスト：<strong>${playlistVideoIds.length}曲</strong> 読み取れました。`;
+  }
+  if (playlistLoadError) {
+    customMsg += `<br>⚠️ ${playlistLoadError}`;
   }
   $("custom-summary").innerHTML = customMsg;
 
-  const pool = selectedMode === "preset" ? presetCount : custom.songs.length;
+  const pool = selectedMode === "preset" ? presetCount : customSongs.length;
   const actual = Math.min(selectedCount, pool);
   $("count-note").textContent = pool === 0
     ? "曲が0曲のため、まだスタートできません。"
@@ -476,22 +647,59 @@ function stopTimer() {
 // （遅い回線でも開始が止まらないようにする。取得できなかった曲は仮タイトルで出題する）
 // 広告待ち・プリロード・再生エラー処理は、プリセットとカスタムで共通の
 // startQuestion / waitForMainContent / handlePlayerError を使うため、
-// カスタム曲にもそのまま適用される。
+// プレイリストURLから読んだ曲にもそのまま適用される。
 async function startGame() {
   let pool;
+  let preselected = null;
   if (selectedMode === "preset") {
     pool = PRESET_PLAYLIST.slice();
   } else {
+    // プレイリストURLが入力されていて、まだ読み込んでいなければ先に読む。
+    // 読み込み中の場合は、完了（またはタイムアウト）まで最大12秒待つ。
+    const pid = extractPlaylistId($("playlist-url").value);
+    if (pid && pid !== playlistLoadedId) {
+      if (playlistLoading) {
+        await new Promise((resolve) => {
+          const iv = setInterval(() => {
+            if (!playlistLoading || playlistLoadedId === pid) { clearInterval(iv); resolve(); }
+          }, 200);
+          setTimeout(() => { clearInterval(iv); resolve(); }, 12000);
+        });
+      } else {
+        await loadPlaylistById(pid);
+      }
+    }
     await Promise.race([
       resolveCustomTitles(),
       new Promise((resolve) => setTimeout(resolve, 6000)),
     ]);
-    pool = parseCustomList($("custom-input").value).songs;
+    const combined = getCustomPool();
+    if (combined.length === 0) { alert("曲がありません。プレイリストを確認してください。"); return; }
+    // 出題する曲をここで決めて、その曲だけタイトル取得を待つ
+    // （プレイリスト全体のタイトル取得を待つと、曲数が多いときに遅くなるため）
+    preselected = shuffle(combined).slice(0, Math.min(selectedCount, combined.length));
+    const need = [...new Set(preselected.filter((s) => s.needsTitle).map((s) => s.videoId))];
+    if (need.length > 0) {
+      await Promise.race([
+        resolvePlaylistTitles(need),
+        new Promise((resolve) => setTimeout(resolve, 6000)),
+      ]);
+      preselected.forEach((s) => {
+        const cached = customTitleCache.get(s.videoId);
+        if (cached && s.needsTitle) {
+          s.title = cached.title;
+          s.artist = cached.artist;
+          s.aliases = cached.aliases || [];
+          s.needsTitle = false;
+        }
+      });
+    }
+    pool = preselected;
   }
   if (pool.length === 0) { alert("曲がありません。プレイリストを確認してください。"); return; }
   const total = Math.min(selectedCount, pool.length);
   game = {
-    songs: shuffle(pool).slice(0, total),
+    songs: preselected ? preselected.slice(0, total) : shuffle(pool).slice(0, total),
     index: 0,
     score: 0,
     streak: 0,
@@ -718,6 +926,7 @@ $("mode-custom").addEventListener("click", () => {
   $("custom-area").classList.remove("hidden");
   updateStartInfo();
   scheduleCustomTitleResolve();
+  schedulePlaylistLoad();
 });
 document.querySelectorAll(".count-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -730,7 +939,20 @@ $("custom-input").addEventListener("input", () => {
   updateStartInfo();
   scheduleCustomTitleResolve();
 });
-$("playlist-url").addEventListener("input", updateStartInfo);
+$("playlist-url").addEventListener("input", () => {
+  updateStartInfo();
+  schedulePlaylistLoad();
+});
+$("playlist-load-btn").addEventListener("click", () => {
+  const id = extractPlaylistId($("playlist-url").value);
+  if (!id) {
+    playlistLoadError = "プレイリストのURLかIDを入力してください。";
+    updatePlaylistLoadStatus();
+    updateStartInfo();
+    return;
+  }
+  loadPlaylistById(id);
+});
 $("start-btn").addEventListener("click", startGame);
 $("online-btn").addEventListener("click", (e) => {
   e.preventDefault();
