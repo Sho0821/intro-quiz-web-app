@@ -217,6 +217,7 @@ input[type="text"]:focus, textarea:focus { outline: 2px solid var(--accent2); ou
   margin-top: 12px;
   font-size: .95rem;
 }
+.error-countdown { color: var(--muted); font-size: .85rem; }
 
 /* 結果画面 */
 .result-score { text-align: center; font-size: 1.1rem; }
@@ -237,12 +238,18 @@ input[type="text"]:focus, textarea:focus { outline: 2px solid var(--accent2); ou
 .result-list .badge-ok { color: var(--ok); font-weight: bold; }
 .result-list .badge-ng { color: var(--ng); font-weight: bold; }
 
-/* YouTubeプレイヤーは音だけ。画面には出さない */
+/* YouTubeプレイヤーは音だけ。画面には出さない。
+   ただし YouTube の仕様で、埋め込みプレイヤーは 200px × 200px 以上の
+   ビューポートが必須（1x1 では再生エラーになる）。そのためプレイヤー自体は
+   640x360 で作り、画面の外（left: -9999px）に置いて隠す。
+   再生は「ゲームスタート」「次の問題へ」などのクリックをきっかけに始める。 */
 .player-hidden {
-  position: absolute;
-  width: 1px; height: 1px;
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 640px;
+  height: 360px;
   overflow: hidden;
-  opacity: 0;
   pointer-events: none;
 }
 
@@ -259,18 +266,27 @@ input[type="text"]:focus, textarea:focus { outline: 2px solid var(--accent2); ou
    画面幅が変わっても切り取り位置（下端からの距離）は変わらない。
    ※ あくまで目安の切り取り（best-effort）。YouTube のプレイヤーの
    レイアウトは予告なく変わることがあり、端末（PC / スマホ）によって
-   操作バーの高さやスキップボタンの位置が多少ずれることがある。 */
+   操作バーの高さやスキップボタンの位置が多少ずれることがある。
+   ※ controls:0 では操作バーとスキップボタン自体が表示されないため、
+   プレイヤーは controls:1 で作ること（app.js の playerVars 参照）。
+   ※ 以前はページ下部に in-flow で表示していたが、スクロールしないと
+   見えないため、画面下部への固定表示に変更した。 */
 .player-hidden.show-ad-controls {
-  position: relative;
+  /* 広告待ちの間だけ、画面下部に固定表示する（スクロールしなくても見える）。
+     以前はページの一番下に置いていたため、スクロールしないと操作バーが見えなかった。 */
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: auto;
   width: 100%;
   height: 128px;
   overflow: hidden;
   opacity: 1;
   pointer-events: auto;
-  margin-top: 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border-top: 1px solid var(--line);
   background: #000;
+  z-index: 50;
 }
 .player-hidden.show-ad-controls iframe {
   position: absolute;

@@ -14,6 +14,9 @@ const ANSWER_SECONDS = 20;  // 早押し後の回答制限時間
 const MAIN_MIN_DURATION = 45; // 秒。本編とみなす最小の動画長
 const AD_WAIT_FALLBACK_MS = 15000;
 const AD_WAIT_MAX_MS = 30000;
+const ERROR_AUTO_ADVANCE_MS = 3000; // 再生エラー時に自動で次の問題へ進むまでの時間
+const PLAYBACK_WATCHDOG_MS = 8000;  // 再生開始を待つ時間。これを過ぎても再生状態にならなければエラーを出す
+const PLAYER_READY_TIMEOUT_MS = 5000; // YouTubeプレイヤーの読み込みを待つ時間
 const BASE_MAX = 1000;      // 早押し得点の最大（0秒で押したとき）
 const BASE_MIN = 100;       // 早押し得点の最小（10秒ぎりぎりで押したとき）
 const STREAK_BONUS_PER = 100; // 連続正解ボーナス（2連勝で+100、3連勝で+200…）
@@ -32,6 +35,8 @@ let timerId = null;
 let waitId = null;          // 広告待ちのポーリング用
 let questionToken = 0;      // 古いポーリングが別問題に影響しないための通し番号
 let introStarted = false;   // 10秒タイマーが開始済みか
+let errorAdvanceId = null;  // 再生エラー時の自動送り用タイマー
+let playbackWatchdogId = null; // 再生開始の監視用タイマー
 let phaseEndAt = 0;
 let phaseDurationMs = 0;
 let buzzAtMs = 0;           // イントロ開始からの早押しまでの時間(ms)
@@ -101,8 +106,96 @@ function extractVideoId(text) {
   return null;
 }
 
+// ---------- カスタムプレイリスト（URLだけの行もOK。タイトルはoEmbedで取得） ----------
+// タイトル取得のキャッシュ：videoId -> { title, artist, aliases }
+const customTitleCache = new Map();
+let customResolveTimer = null;
+
+function customEntries(rawText) {
+  const entries = [];
+  rawText.split(/\r?\n/).forEach((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const parts = trimmed.split(/\s+/);
+    const videoId = extractVideoId(parts[0]);
+    if (!videoId) return;
+    const titleOverride = parts.slice(1).join(" ").trim() || null;
+    entries.push({ videoId, titleOverride });
+  });
+  return entries;
+}
+
+// oEmbedのタイトルは「アーティスト - 曲名【OFFICIAL MUSIC VIDEO】」のような
+// 形が多いので、曲名だけを抜き出す（ヒューリスティック）。
+// 例：
+//   'YOASOBI「夜に駆ける」 Official Music Video' → '夜に駆ける'
+//   '米津玄師  Kenshi Yonezu  - Lemon' → 'Lemon'
+//   'Official髭男dism - Pretender［Official Video］' → 'Pretender'
+//   'LiSA 『紅蓮華』 -MUSiC CLiP YouTube EDIT ver.-' → '紅蓮華'
+function cleanOEmbedTitle(rawTitle) {
+  if (!rawTitle) return "";
+  let t = String(rawTitle).trim();
+  // 「」『」で囲まれた部分があれば、それが曲名のことが多い
+  const quoted = t.match(/「([^」]+)」|『([^』]+)』/);
+  if (quoted) return (quoted[1] || quoted[2]).trim();
+  // "曲名 / アーティスト" の形なら前半が曲名
+  if (t.includes(" / ")) t = t.split(" / ")[0].trim();
+  // "アーティスト - 曲名" の形なら区切りの後ろが曲名
+  if (t.includes(" - ")) t = t.split(" - ").slice(1).join(" - ").trim();
+  if (t.includes(" – ")) t = t.split(" – ").slice(1).join(" – ").trim();
+  if (t.includes(" — ")) t = t.split(" — ").slice(1).join(" — ").trim();
+  // 末尾の 【...】［...］(...) や " -MUSiC CLiP..."「： MUSIC VIDEO」などを除去
+  t = t.replace(/\s*[【［\[][^】］\]]*[】］\]]\s*$/g, "");
+  t = t.replace(/\s*\([^)]*\)\s*$/g, "");
+  t = t.replace(/\s*[-–—:：]\s*(MUSiC CLiP|MUSIC VIDEO|Official Video|Official Music Video|YouTube EDIT ver\.?).*$/i, "");
+  t = t.replace(/\s*(MUSiC CLiP|MUSIC VIDEO|Official Video|Official Music Video)\s*$/i, "");
+  return t.trim();
+}
+
+async function fetchOEmbedTitle(videoId) {
+  try {
+    const url = "https://www.youtube.com/oembed?url=" +
+      encodeURIComponent("https://www.youtube.com/watch?v=" + videoId) + "&format=json";
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || !data.title) return null;
+    const title = cleanOEmbedTitle(data.title);
+    return { title: title || data.title, artist: data.author_name || "—", rawTitle: data.title };
+  } catch (_) {
+    return null;
+  }
+}
+
+// 曲名のないカスタム曲のタイトルを、YouTube oEmbed（APIキー不要）で取得する。
+// 取得できなければ仮タイトルで出題できるようにしておく。
+async function resolveCustomTitles() {
+  const entries = customEntries($("custom-input").value);
+  const pending = entries.filter((e) => !e.titleOverride && !customTitleCache.has(e.videoId));
+  if (pending.length === 0) return;
+  const results = await Promise.all(pending.map(async (e) => {
+    const info = await fetchOEmbedTitle(e.videoId);
+    return { videoId: e.videoId, info };
+  }));
+  results.forEach(({ videoId, info }) => {
+    if (info) {
+      // 生のタイトルも別表記として残し、フルタイトルでの回答も正解にする
+      customTitleCache.set(videoId, { title: info.title, artist: info.artist, aliases: [info.rawTitle] });
+    } else {
+      customTitleCache.set(videoId, { title: `YouTube動画（${videoId}）`, artist: "—", aliases: [] });
+    }
+  });
+  updateStartInfo();
+}
+
+function scheduleCustomTitleResolve() {
+  if (customResolveTimer !== null) clearTimeout(customResolveTimer);
+  customResolveTimer = setTimeout(() => { resolveCustomTitles(); }, 600);
+}
+
 function parseCustomList(rawText) {
-  // 1行 = "URL [曲名]"。曲名がない行は判定できないので除外する。
+  // 1行 = "URL" または "URL 曲名"。URLだけの行も出題する。
+  // 曲名がない行は、oEmbedで取得したタイトル（未取得なら仮タイトル）を使う。
   const songs = [];
   const skipped = [];
   rawText.split(/\r?\n/).forEach((line) => {
@@ -112,8 +205,19 @@ function parseCustomList(rawText) {
     const videoId = extractVideoId(parts[0]);
     if (!videoId) { skipped.push(trimmed); return; }
     const title = parts.slice(1).join(" ").trim();
-    if (!title) { skipped.push(trimmed + "（曲名がありません）"); return; }
-    songs.push({ title, artist: "—", videoId });
+    if (title) {
+      // ユーザーが書いた曲名が最優先
+      songs.push({ title, artist: "—", videoId });
+    } else {
+      const cached = customTitleCache.get(videoId);
+      songs.push({
+        title: cached ? cached.title : `YouTube動画（${videoId}）`,
+        artist: cached ? cached.artist : "—",
+        videoId,
+        aliases: cached ? cached.aliases : [],
+        needsTitle: !cached,
+      });
+    }
   });
   return { songs, skipped };
 }
@@ -125,9 +229,13 @@ function updateStartInfo() {
     `プリセットは <strong>${presetCount}曲</strong> です（playlists.js で編集できます）。`;
   const custom = parseCustomList($("custom-input").value);
   const playlistUrl = $("playlist-url").value.trim();
+  const pendingTitles = custom.songs.filter((s) => s.needsTitle).length;
   let customMsg = custom.songs.length > 0
     ? `自分で作るリスト：<strong>${custom.songs.length}曲</strong> 読み取れました。`
     : "自分で作るリスト：まだ曲がありません。上の欄に動画URLを貼ってください。";
+  if (pendingTitles > 0) {
+    customMsg += `（タイトル取得中：${pendingTitles}曲。しばらくすると曲名が表示されます）`;
+  }
   if (custom.skipped.length > 0) {
     customMsg += `<br>読み取れなかった行：${custom.skipped.length}件（URLか曲名を確認してください）。`;
   }
@@ -148,12 +256,20 @@ function updateStartInfo() {
 
 // ---------- YouTubeプレイヤー ----------
 function onYouTubeIframeAPIReady() {
+  // プレイヤーは 640x360 で作る。YouTubeの仕様で、埋め込みプレイヤーは
+  // 200px × 200px 以上のビューポートが必須で、1x1 では再生エラーになる。
+  // 画面には出さない（CSSで画面外に置く）。controls:1 にしないと操作バー
+  // と広告の「スキップ」ボタン自体が存在しないので、広告待ちの間だけ
+  // 下の操作バー部分を切り取って表示する。
   player = new YT.Player("yt-player", {
-    width: 1,
-    height: 1,
-    playerVars: { playsinline: 1, rel: 0, controls: 0, disablekb: 1, fs: 0, modestbranding: 1 },
+    width: 640,
+    height: 360,
+    playerVars: { playsinline: 1, rel: 0, controls: 1, disablekb: 1, fs: 0, modestbranding: 1 },
     events: {
-      onReady: () => { playerReady = true; },
+      onReady: () => {
+        playerReady = true;
+        try { player.unMute(); player.setVolume(100); } catch (_) { /* ignore */ }
+      },
       onStateChange: (e) => {
         // 再生が始まらない・エラー状態の検出は onError とタイマー側で行う
         if (e.data === YT.PlayerState.ENDED && phase === "listen") {
@@ -161,16 +277,12 @@ function onYouTubeIframeAPIReady() {
           // タイマーが10秒で切れるまで待つ。
         }
       },
-      onError: () => {
-        // 埋め込み禁止・削除・非公開などの動画
+      onError: (e) => {
+        // 埋め込み禁止・削除・非公開などの動画。広告待ちのポーリングを止め、
+        // エラーを出して自動で次の問題へ進む（ゲームが止まったままにならないようにする）。
         if (phase === "listen" || phase === "answer") {
           playerErrorForCurrent = true;
-          stopTimer();
-          clearAdWait();
-          stopPlayback();
-          $("player-error").classList.remove("hidden");
-          $("phase-listen").classList.add("hidden");
-          $("phase-answer").classList.add("hidden");
+          handlePlayerError(e && e.data);
         }
       },
     },
@@ -182,10 +294,66 @@ function stopPlayback() {
   try { if (player && playerReady) player.pauseVideo(); } catch (_) { /* ignore */ }
 }
 
+function clearErrorAdvance() {
+  if (errorAdvanceId !== null) { clearTimeout(errorAdvanceId); errorAdvanceId = null; }
+}
+
+function clearPlaybackWatchdog() {
+  if (playbackWatchdogId !== null) { clearTimeout(playbackWatchdogId); playbackWatchdogId = null; }
+}
+
+// 再生できない状態をユーザーに伝え、ゲームが止まったままにならないようにする。
+// onError（確定的な失敗）のときは数秒後に自動で次の問題へ進む。
+// ウォッチドッグ（再生が始まらない）のときは自動では進まず、
+// 「もう一度再生する」か「スキップ」をユーザーに選んでもらう。
+function showPlaybackError(message, { autoAdvance = false } = {}) {
+  clearErrorAdvance();
+  clearPlaybackWatchdog();
+  questionToken += 1; // 広告待ちのポーリングを無効化する（古いcheckが動かないようにする）
+  stopTimer();
+  clearAdWait();
+  stopPlayback();
+  phase = "error";
+  $("player-error-detail").textContent = message;
+  $("player-error").classList.remove("hidden");
+  $("phase-listen").classList.add("hidden");
+  $("phase-answer").classList.add("hidden");
+  $("timer-label").textContent = "再生できませんでした";
+  $("timer-sec").textContent = "—";
+  $("timer-fill").style.width = "0%";
+  if (autoAdvance) {
+    let remain = Math.ceil(ERROR_AUTO_ADVANCE_MS / 1000);
+    const cd = $("player-error-countdown");
+    cd.textContent = `${remain}秒後に次の問題へ進みます。`;
+    const tick = () => {
+      remain -= 1;
+      if (remain <= 0) { clearErrorAdvance(); skipCurrentQuestion(); return; }
+      cd.textContent = `${remain}秒後に次の問題へ進みます。`;
+      errorAdvanceId = setTimeout(tick, 1000);
+    };
+    errorAdvanceId = setTimeout(tick, 1000);
+  } else {
+    $("player-error-countdown").textContent = "";
+  }
+}
+
+function handlePlayerError(code) {
+  const messages = {
+    2: "動画IDが正しくありません。",
+    5: "HTML5プレイヤーで再生できませんでした。",
+    100: "動画が見つかりません（削除・非公開の可能性があります）。",
+    101: "この動画は埋め込み再生が許可されていません。",
+    150: "この動画は埋め込み再生が許可されていません。",
+    153: "プレイヤーを読み込めませんでした。",
+  };
+  const detail = messages[code] || "この動画を再生できませんでした。";
+  showPlaybackError(detail + "次の問題へ進みます。", { autoAdvance: true });
+}
+
 function clearAdWait() {
   if (waitId !== null) { clearInterval(waitId); waitId = null; }
   // 広告待ちが終わる（本編開始 / 早押し / スキップ / エラー）ときは、
-  // 操作バーの切り取り表示も必ずやめて、プレイヤーを 1x1 の隠し状態に戻す。
+  // 操作バーの切り取り表示も必ずやめて、プレイヤーを画面外の隠し状態に戻す。
   setAdControlsVisible(false);
 }
 
@@ -234,11 +402,21 @@ function waitForMainContent(onReady) {
     const elapsed = Date.now() - startedAt;
     let playing = false;
     try { playing = player && playerReady && player.getPlayerState() === YT.PlayerState.PLAYING; } catch (_) { /* ignore */ }
-    // 本編と判定できた、またはフォールバック時間まで再生が続いた、または最大待ち時間を過ぎた
-    if (isMainContentPlaying() || (elapsed >= AD_WAIT_FALLBACK_MS && playing) || elapsed >= AD_WAIT_MAX_MS) {
+    // 本編と判定できた、またはフォールバック時間まで再生が続いた
+    if (isMainContentPlaying() || (elapsed >= AD_WAIT_FALLBACK_MS && playing)) {
       clearAdWait();
       $("ad-wait").classList.add("hidden");
       onReady();
+    } else if (elapsed >= AD_WAIT_MAX_MS) {
+      // 最大待ち時間を過ぎた。再生中なら（長い広告や短い本編として）開始するが、
+      // 再生が始まっていないなら、黙ってイントロタイマーを始めずエラーを出す。
+      clearAdWait();
+      $("ad-wait").classList.add("hidden");
+      if (playing) {
+        onReady();
+      } else {
+        showPlaybackError("再生が始まりませんでした。ネットワーク接続を確認するか、もう一度お試しください。", { autoAdvance: false });
+      }
     }
   };
   // すぐに1回確認し、以降250msごとに確認する
@@ -252,8 +430,13 @@ function waitForMainContent(onReady) {
 // cueVideoById は再生せずに読み込むだけなので、広告が流れ始めることはない。
 // これで次の問題の開始時の読み込み待ちが短くなる。
 function preloadNextSong() {
+  // 答え合わせの間だけ。cueVideoById は再生せずに読み込むだけなので、
+  // 広告が流れ始めることはない。次の問題の開始時の読み込み待ちが短くなる。
+  // cue しただけでは次の問題の loadVideoById / playVideo は妨げない。
+  // （cue 中にエラーが出ても、feedback フェーズでは無視され、
+  // 次の問題の再生時に改めてエラー処理される）
   try {
-    if (!game || !player || !playerReady) return;
+    if (!game || !player || !playerReady || phase !== "feedback") return;
     const nextIndex = game.index + 1;
     if (nextIndex >= game.total) return;
     const next = game.songs[nextIndex];
@@ -289,11 +472,20 @@ function stopTimer() {
 }
 
 // ---------- ゲーム進行 ----------
-function startGame() {
+// カスタムモードでは、開始前にタイトル取得を最大6秒だけ待つ。
+// （遅い回線でも開始が止まらないようにする。取得できなかった曲は仮タイトルで出題する）
+// 広告待ち・プリロード・再生エラー処理は、プリセットとカスタムで共通の
+// startQuestion / waitForMainContent / handlePlayerError を使うため、
+// カスタム曲にもそのまま適用される。
+async function startGame() {
   let pool;
   if (selectedMode === "preset") {
     pool = PRESET_PLAYLIST.slice();
   } else {
+    await Promise.race([
+      resolveCustomTitles(),
+      new Promise((resolve) => setTimeout(resolve, 6000)),
+    ]);
     pool = parseCustomList($("custom-input").value).songs;
   }
   if (pool.length === 0) { alert("曲がありません。プレイリストを確認してください。"); return; }
@@ -328,15 +520,29 @@ function startQuestion() {
   $("streak").textContent = game.streak;
 
   // 動画を最初から再生（start=0 は loadVideoById の startSeconds で指定）
+  // 再生は「ゲームスタート」「次の問題へ」などのクリックをきっかけに始める。
   const play = () => {
     try {
       player.loadVideoById({ videoId: song.videoId, startSeconds: 0 });
+      // ミュート解除と音量を明示する（ミュート状態のまま再生されるのを防ぐ）
+      player.unMute();
       player.setVolume(100);
       player.playVideo();
     } catch (_) {
-      $("player-error").classList.remove("hidden");
-      $("phase-listen").classList.add("hidden");
+      showPlaybackError("再生を開始できませんでした。", { autoAdvance: false });
+      return;
     }
+    // 再生ウォッチドッグ：数秒経っても再生状態にならなければ、
+    // 黙って待ち続けずエラーを出す（自動再生がブロックされた場合など）。
+    clearPlaybackWatchdog();
+    playbackWatchdogId = setTimeout(() => {
+      if (phase !== "listen" || introStarted) return;
+      let state = null;
+      try { state = player && playerReady ? player.getPlayerState() : null; } catch (_) { /* ignore */ }
+      if (state !== YT.PlayerState.PLAYING && state !== YT.PlayerState.BUFFERING) {
+        showPlaybackError("音声が再生できませんでした。ネットワーク接続を確認するか、もう一度お試しください。", { autoAdvance: false });
+      }
+    }, PLAYBACK_WATCHDOG_MS);
   };
   if (player && playerReady) {
     play();
@@ -345,7 +551,13 @@ function startQuestion() {
     const wait = setInterval(() => {
       if (player && playerReady) { clearInterval(wait); play(); }
     }, 200);
-    setTimeout(() => clearInterval(wait), 5000);
+    setTimeout(() => {
+      clearInterval(wait);
+      if ((!player || !playerReady) && phase === "listen") {
+        // プレイヤーが読み込めないまま黙って進まない
+        showPlaybackError("YouTubeプレイヤーを読み込めませんでした。ネットワーク接続を確認してください。", { autoAdvance: false });
+      }
+    }, PLAYER_READY_TIMEOUT_MS);
   }
 
   // 広告が流れている間はタイマーを進めない。本編が始まってから10秒を測る。
@@ -354,6 +566,7 @@ function startQuestion() {
   waitForMainContent(() => {
     if (phase !== "listen") return;
     introStarted = true;
+    clearPlaybackWatchdog(); // イントロが始まったので監視は不要
     $("buzzer-btn").disabled = false;
     const introStartAt = Date.now();
     buzzAtMs = introStartAt;
@@ -369,6 +582,7 @@ function startQuestion() {
 function onBuzz() {
   if (phase !== "listen" || !introStarted) return;
   clearAdWait();
+  clearPlaybackWatchdog();
   const buzzSeconds = (Date.now() - buzzAtMs) / 1000;
   stopTimer();
   stopPlayback();
@@ -406,6 +620,7 @@ function submitAnswer(buzzSeconds, timedOut) {
 function finishQuestion({ correct, points, base, streakBonus, answer, reason }) {
   stopTimer();
   clearAdWait();
+  clearPlaybackWatchdog();
   stopPlayback();
   phase = "feedback";
   // 答え合わせの間に次の曲を裏で読み込んでおく（広告対策）
@@ -449,10 +664,14 @@ function nextQuestion() {
 
 function skipCurrentQuestion() {
   // 再生エラー時・広告が長引くとき：不正解として記録し、次へ進む
-  if (phase !== "listen" && phase !== "answer") return;
+  // （エラー表示中の phase === "error" からも進める）
+  if (phase !== "listen" && phase !== "answer" && phase !== "error") return;
+  clearErrorAdvance();
+  clearPlaybackWatchdog();
   stopTimer();
   clearAdWait();
   stopPlayback();
+  $("player-error").classList.add("hidden");
   const song = game.songs[game.index];
   game.streak = 0;
   game.results.push({ song, correct: false, points: 0, answer: "（再生エラー）" });
@@ -462,6 +681,8 @@ function skipCurrentQuestion() {
 
 function showResult() {
   phase = "result";
+  clearErrorAdvance();
+  clearPlaybackWatchdog();
   stopTimer();
   stopPlayback();
   showScreen("result");
@@ -496,6 +717,7 @@ $("mode-custom").addEventListener("click", () => {
   $("mode-preset").setAttribute("aria-pressed", "false");
   $("custom-area").classList.remove("hidden");
   updateStartInfo();
+  scheduleCustomTitleResolve();
 });
 document.querySelectorAll(".count-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -504,7 +726,10 @@ document.querySelectorAll(".count-btn").forEach((btn) => {
     updateStartInfo();
   });
 });
-$("custom-input").addEventListener("input", updateStartInfo);
+$("custom-input").addEventListener("input", () => {
+  updateStartInfo();
+  scheduleCustomTitleResolve();
+});
 $("playlist-url").addEventListener("input", updateStartInfo);
 $("start-btn").addEventListener("click", startGame);
 $("online-btn").addEventListener("click", (e) => {
@@ -527,6 +752,13 @@ $("answer-input").addEventListener("keydown", (e) => {
 $("next-btn").addEventListener("click", nextQuestion);
 $("skip-btn").addEventListener("click", skipCurrentQuestion);
 $("ad-skip-btn").addEventListener("click", skipCurrentQuestion);
+$("retry-btn").addEventListener("click", () => {
+  // 同じ曲でもう一度再生を試みる（自動送りは取り消す）
+  clearErrorAdvance();
+  clearPlaybackWatchdog();
+  $("player-error").classList.add("hidden");
+  startQuestion();
+});
 
 // ---------- 結果画面のイベント ----------
 $("again-btn").addEventListener("click", startGame);

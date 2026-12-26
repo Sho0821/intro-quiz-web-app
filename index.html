@@ -39,8 +39,8 @@
 
     <div class="field hidden" id="custom-area">
       <label for="custom-input">YouTube動画のURL（1行に1つ）</label>
-      <textarea id="custom-input" placeholder="例：&#10;https://www.youtube.com/watch?v=x8VYWazR5mE&#10;https://www.youtube.com/watch?v=SqcY0GlETg"></textarea>
-      <p class="hint">1行に1つの動画URLを貼ってください。曲名がわかる場合は「URL 曲名」のように、URLのあとに半角スペースをあけて曲名を書くと、その曲名が正解になります。曲名を書かない場合は、その問題は判定できないため出題から外されます。</p>
+      <textarea id="custom-input" placeholder="例：&#10;https://www.youtube.com/watch?v=x8VYWazR5mE&#10;https://www.youtube.com/watch?v=SX_ViT4Ra7k"></textarea>
+      <p class="hint">1行に1つの動画URLを貼ってください。曲名はYouTubeから自動で取得します（取得できない場合は仮のタイトルで出題します）。曲名を指定したい場合は「URL 曲名」のように、URLのあとに半角スペースをあけて曲名を書くと、その曲名が正解になります。</p>
       <label for="playlist-url" style="margin-top:12px;">YouTubeプレイリストのURL / ID</label>
       <input type="text" id="playlist-url" placeholder="例：https://www.youtube.com/playlist?list=PLxxxx">
       <p class="hint">※ 今のバージョンでは、プレイリストURLだけから曲を自動で取り出すことはできません（APIキーがないため）。プレイリストを使う場合は、上の欄に動画のURLを1つずつ貼ってください。</p>
@@ -109,8 +109,12 @@
 
     <div class="error hidden" id="player-error">
       <strong>⚠️ この動画を再生できませんでした。</strong><br>
-      埋め込みが禁止されているか、削除・非公開になっている可能性があります。<br>
-      <button type="button" class="btn small secondary" id="skip-btn">この問題をスキップする</button>
+      <span id="player-error-detail">埋め込みが禁止されているか、削除・非公開になっている可能性があります。</span><br>
+      <span id="player-error-countdown" class="error-countdown"></span>
+      <div>
+        <button type="button" class="btn small" id="retry-btn">もう一度再生する</button>
+        <button type="button" class="btn small secondary" id="skip-btn">この問題をスキップする</button>
+      </div>
     </div>
   </main>
 
@@ -127,7 +131,11 @@
     <button type="button" class="btn secondary" id="back-btn">スタート画面にもどる</button>
   </main>
 
-  <!-- YouTubeプレイヤー（音だけ。画面には出さない。広告待ちの間だけ下の操作バー部分を表示する） -->
+  <!-- YouTubeプレイヤー（音だけ。広告待ちの間だけ、下の操作バー部分を切り取って画面下部に固定表示する。
+       通常時は画面外（left: -9999px）に置く。プレイヤー自体は 640x360 で作る。
+       YouTubeの仕様で 200px x 200px 以上のビューポートが必須のため、1x1 にはしない。
+       画面の外に置くのは作成時からで、スタート画面表示中も display:none の中に入れないように
+       ここ（各画面の外）に置く） -->
   <div class="player-hidden" id="player-wrap" aria-hidden="true"><div id="yt-player"></div></div>
 
   <footer>楽曲はYouTubeに投稿された動画を公式の埋め込みプレイヤーで再生しています。</footer>
