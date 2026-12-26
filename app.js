@@ -537,6 +537,8 @@ function onYouTubeIframeAPIReady() {
         // 広告をスキップした直後など、状態が変わったタイミングでも操作バーを隠す。
         // 本編の読み込みが始まる（BUFFERING / CUED）と同時に隠すことで、
         // 本編の最初の画面が操作バーに一瞬映るのを防ぐ。
+        // ※ maybeHideStripForMain() はこの問題で広告を一度でも見た場合に
+        // だけ隠す（前の問題の長い動画長が残っている状態では隠さない）。
         if ((e.data === YT.PlayerState.BUFFERING || e.data === YT.PlayerState.CUED)
           && phase === "listen" && !introStarted) {
           maybeHideStripForMain();
@@ -656,14 +658,15 @@ function getVideoDuration() {
 // まで少し間がある。その間に操作バーが表示されたままだと本編の最初の画面が
 // 一瞬映って曲が分かってしまうため、動画の長さが本編らしい長さになった
 // 時点（＝本編の読み込みが始まった時点）で隠す。
-// 広告を見たことがある場合だけ隠す：前の問題の長い動画長が残っている状態で
-// 誤って隠すと、広告のスキップボタンが押せなくなるため。
-function maybeHideStripForMain(force = false) {
-  // force=true の場合（広告待ち開始から1秒以上経っている場合）は、広告を
-  // 見ていなくても隠してよい。前の問題の動画長が残っているのは開始直後の
-  // 一瞬だけで、1秒経てば今の問題の動画の長さになっているため。
-  // force=false の場合は、広告を見たことがある場合だけ隠す。
-  if (adStripHidden || (!force && !adSeenShortDuration)) return;
+// 【重要】この問題で広告らしい短い動画長を一度でも見た場合だけ隠す。
+// 問題の開始直後は getDuration() が前の問題（またはプリロードで cue した
+// 次の曲）の長い動画長を返し続けることがあり、長い動画長だけを見て隠すと
+// 広告の再生中にストリップが消えてスキップボタンが押せなくなる（v9 の
+// 回帰バグ）。そのため force のような迂回は設けない。広告が流れない問題
+// ではこの関数は何もせず、ストリップはイントロ開始時の clearAdWait() で
+// 従来通り隠れる。
+function maybeHideStripForMain() {
+  if (adStripHidden || !adSeenShortDuration) return;
   if (getVideoDuration() >= MAIN_MIN_DURATION) {
     adStripHidden = true;
     setAdControlsVisible(false);
@@ -726,8 +729,10 @@ function waitForMainContent(onReady) {
     if (duration > 0 && duration < MAIN_MIN_DURATION) adSeenShortDuration = true;
     // 本編の読み込みが始まったら、再生開始を待たずに操作バーだけ先に隠す。
     // （スキップ直後に本編の最初の画面が一瞬映るのを防ぐ）
-    // 開始から1秒以上経っていれば、広告を見ていなくても隠してよい。
-    maybeHideStripForMain(elapsed >= 1000);
+    // ※広告を一度でも見た場合だけ隠す（maybeHideStripForMain 内で判定）。
+    // 問題開始直後は前の問題の長い動画長が残っているため、長い動画長だけ
+    // では隠さない（広告中にストリップが消える v9 の回帰バグの原因）。
+    maybeHideStripForMain();
     // 本編と判定できた、またはフォールバック時間まで再生が続いた
     if (isMainContentPlaying() || (elapsed >= AD_WAIT_FALLBACK_MS && playing)) {
       clearAdWait();
@@ -877,6 +882,11 @@ function startQuestion() {
   phase = "listen";
   playerErrorForCurrent = false;
   playerNotReadyError = false;
+  // 広告判定のフラグもこの問題の最初にリセットする（waitForMainContent でも
+  // リセットするが、再生開始と広告待ち開始の間に来る onStateChange が前の
+  // 問題のフラグを見ないようにするため）。
+  adSeenShortDuration = false;
+  adStripHidden = false;
   $("player-error").classList.add("hidden");
   $("phase-listen").classList.remove("hidden");
   $("phase-answer").classList.add("hidden");
