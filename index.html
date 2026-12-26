@@ -24,6 +24,7 @@
       <li>曲名を <strong>20秒以内</strong> に入力して「回答する」を押します。</li>
       <li>10秒以内に押せなかったら、その問題は不正解です。</li>
       <li>早いほど高得点！連続正解でボーナスがつきます。</li>
+      <li>動画の冒頭に広告が流れる場合、広告の間はタイマーを止めて待ちます。本編が始まってから10秒を測ります。</li>
     </ol>
     <p class="note">正解は曲名だけです。アーティスト名は不要です。ひらがな・カタカナ、スペース、大文字・小文字の違いは気にしなくてOKです。</p>
 
@@ -76,6 +77,14 @@
     </div>
 
     <div id="phase-listen">
+      <div class="ad-wait hidden" id="ad-wait">
+        <strong>📺 広告が流れています…</strong><br>
+        本編が始まるまでお待ちください。タイマーは本編が始まってから進みます。<br>
+        広告が出たら、右下の「スキップ」を押してください（5秒後から表示されます）。<br>
+        <span class="ad-controls-note">下に表示される操作バー（画面の下のほう）で、YouTubeの「スキップ」ボタンを自分で押すことができます。操作バーの部分だけを表示しているので、映像や曲名は見えません。</span><br>
+        広告が長く続く場合は、この問題を飛ばすこともできます。<br>
+        <button type="button" class="btn small secondary" id="ad-skip-btn">この問題をスキップする</button>
+      </div>
       <p class="listen-hint">🎧 曲のイントロが流れています。わかったら押して！</p>
       <button type="button" class="buzzer" id="buzzer-btn">早押し！</button>
       <p class="buzzer-sub">10秒以内に押せなかったら不正解になります</p>
@@ -118,8 +127,8 @@
     <button type="button" class="btn secondary" id="back-btn">スタート画面にもどる</button>
   </main>
 
-  <!-- YouTubeプレイヤー（音だけ。画面には出さない） -->
-  <div class="player-hidden" aria-hidden="true"><div id="yt-player"></div></div>
+  <!-- YouTubeプレイヤー（音だけ。画面には出さない。広告待ちの間だけ下の操作バー部分を表示する） -->
+  <div class="player-hidden" id="player-wrap" aria-hidden="true"><div id="yt-player"></div></div>
 
   <footer>楽曲はYouTubeに投稿された動画を公式の埋め込みプレイヤーで再生しています。</footer>
 </div>

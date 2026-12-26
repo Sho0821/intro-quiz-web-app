@@ -7,6 +7,13 @@
 
 const INTRO_SECONDS = 10;   // イントロ再生時間
 const ANSWER_SECONDS = 20;  // 早押し後の回答制限時間
+// 広告待ちの目安：本編は通常60秒以上のフル尺、広告は15秒前後が多い。
+// getDuration() が本編らしい長さになるまで10秒タイマーを開始しない。
+// ただし Shorts など短い本編もあるため、15秒経っても判定できなければ
+// タイマーを開始する（フォールバック）。最大30秒待ってダメなら開始する。
+const MAIN_MIN_DURATION = 45; // 秒。本編とみなす最小の動画長
+const AD_WAIT_FALLBACK_MS = 15000;
+const AD_WAIT_MAX_MS = 30000;
 const BASE_MAX = 1000;      // 早押し得点の最大（0秒で押したとき）
 const BASE_MIN = 100;       // 早押し得点の最小（10秒ぎりぎりで押したとき）
 const STREAK_BONUS_PER = 100; // 連続正解ボーナス（2連勝で+100、3連勝で+200…）
@@ -22,6 +29,9 @@ let playerErrorForCurrent = false;
 let game = null;            // { songs, index, score, streak, bestStreak, results, total }
 let phase = "idle";         // idle | listen | answer | feedback | result
 let timerId = null;
+let waitId = null;          // 広告待ちのポーリング用
+let questionToken = 0;      // 古いポーリングが別問題に影響しないための通し番号
+let introStarted = false;   // 10秒タイマーが開始済みか
 let phaseEndAt = 0;
 let phaseDurationMs = 0;
 let buzzAtMs = 0;           // イントロ開始からの早押しまでの時間(ms)
@@ -156,6 +166,7 @@ function onYouTubeIframeAPIReady() {
         if (phase === "listen" || phase === "answer") {
           playerErrorForCurrent = true;
           stopTimer();
+          clearAdWait();
           stopPlayback();
           $("player-error").classList.remove("hidden");
           $("phase-listen").classList.add("hidden");
@@ -169,6 +180,85 @@ window.onYouTubeIframeAPIReady = onYouTubeIframeAPIReady;
 
 function stopPlayback() {
   try { if (player && playerReady) player.pauseVideo(); } catch (_) { /* ignore */ }
+}
+
+function clearAdWait() {
+  if (waitId !== null) { clearInterval(waitId); waitId = null; }
+  // 広告待ちが終わる（本編開始 / 早押し / スキップ / エラー）ときは、
+  // 操作バーの切り取り表示も必ずやめて、プレイヤーを 1x1 の隠し状態に戻す。
+  setAdControlsVisible(false);
+}
+
+// 広告待ちの間だけ、プレイヤーの下の操作バー部分を切り取って表示する。
+// あくまで表示の切り替えだけで、iframe の中身には触らない。
+// プログラムから広告の「スキップ」ボタンを押す機能はない（API がない）ため、
+// ユーザーが自分で YouTube のスキップボタンを押すための表示である。
+function setAdControlsVisible(visible) {
+  const wrap = $("player-wrap");
+  if (wrap) wrap.classList.toggle("show-ad-controls", visible);
+}
+
+// 本編が流れているかの目安：再生中で、動画の長さが本編らしい長さであること。
+// 広告再生中は getDuration() が広告の長さ（多くは15秒以下）を返すため、
+// 本編（プリセットは全曲フル尺）と区別できる。ただし YouTube 側の仕様に
+// 依存する目安であり、100%の保証はない。
+function isMainContentPlaying() {
+  try {
+    if (!player || !playerReady) return false;
+    if (player.getPlayerState() !== YT.PlayerState.PLAYING) return false;
+    const duration = player.getDuration();
+    return typeof duration === "number" && duration >= MAIN_MIN_DURATION;
+  } catch (_) {
+    return false;
+  }
+}
+
+// 広告が終わって本編が始まるのを待ってから、10秒タイマーを開始する。
+// フォールバック：15秒経っても本編と判定できなければ開始する
+// （短い本編・Shorts などへの配慮）。最大30秒で打ち切る。
+function waitForMainContent(onReady) {
+  clearAdWait();
+  const token = questionToken;
+  const startedAt = Date.now();
+  $("ad-wait").classList.remove("hidden");
+  // 広告待ちの間だけ、プレイヤーの下の操作バーを切り取って表示する。
+  // ユーザーが YouTube の「スキップ」ボタンを自分で押せるようにするため。
+  // 本編が始まったら clearAdWait() で隠し状態に戻る。
+  setAdControlsVisible(true);
+  $("buzzer-btn").disabled = true;
+  $("timer-label").textContent = "広告が流れています…";
+  $("timer-sec").textContent = "待機中";
+  $("timer-fill").style.width = "100%";
+  const check = () => {
+    if (token !== questionToken || phase !== "listen") { clearAdWait(); return; }
+    const elapsed = Date.now() - startedAt;
+    let playing = false;
+    try { playing = player && playerReady && player.getPlayerState() === YT.PlayerState.PLAYING; } catch (_) { /* ignore */ }
+    // 本編と判定できた、またはフォールバック時間まで再生が続いた、または最大待ち時間を過ぎた
+    if (isMainContentPlaying() || (elapsed >= AD_WAIT_FALLBACK_MS && playing) || elapsed >= AD_WAIT_MAX_MS) {
+      clearAdWait();
+      $("ad-wait").classList.add("hidden");
+      onReady();
+    }
+  };
+  // すぐに1回確認し、以降250msごとに確認する
+  check();
+  if (phase === "listen" && !introStarted) {
+    waitId = setInterval(check, 250);
+  }
+}
+
+// 次の問題の曲を、答え合わせの間に裏で読み込んでおく。
+// cueVideoById は再生せずに読み込むだけなので、広告が流れ始めることはない。
+// これで次の問題の開始時の読み込み待ちが短くなる。
+function preloadNextSong() {
+  try {
+    if (!game || !player || !playerReady) return;
+    const nextIndex = game.index + 1;
+    if (nextIndex >= game.total) return;
+    const next = game.songs[nextIndex];
+    if (next) player.cueVideoById({ videoId: next.videoId, startSeconds: 0 });
+  } catch (_) { /* プリロード失敗は無視する（次の問題で loadVideoById が動く） */ }
 }
 
 // ---------- タイマー ----------
@@ -229,7 +319,8 @@ function startQuestion() {
   $("phase-listen").classList.remove("hidden");
   $("phase-answer").classList.add("hidden");
   $("phase-feedback").classList.add("hidden");
-  $("buzzer-btn").disabled = false;
+  // 広告待ちの間は早押しできない。本編が始まったら有効になる。
+  $("buzzer-btn").disabled = true;
   $("answer-input").value = "";
   $("q-num").textContent = game.index + 1;
   $("q-total").textContent = game.total;
@@ -257,19 +348,27 @@ function startQuestion() {
     setTimeout(() => clearInterval(wait), 5000);
   }
 
-  const introStartAt = Date.now();
-  startTimer(INTRO_SECONDS * 1000, "イントロ再生中…", () => {
-    // 10秒以内に早押しできなかった → 不正解
+  // 広告が流れている間はタイマーを進めない。本編が始まってから10秒を測る。
+  questionToken += 1;
+  introStarted = false;
+  waitForMainContent(() => {
     if (phase !== "listen") return;
-    stopPlayback();
-    finishQuestion({ correct: false, points: 0, base: 0, streakBonus: 0, answer: "", reason: "timeup" });
+    introStarted = true;
+    $("buzzer-btn").disabled = false;
+    const introStartAt = Date.now();
+    buzzAtMs = introStartAt;
+    startTimer(INTRO_SECONDS * 1000, "イントロ再生中…", () => {
+      // 10秒以内に早押しできなかった → 不正解
+      if (phase !== "listen") return;
+      stopPlayback();
+      finishQuestion({ correct: false, points: 0, base: 0, streakBonus: 0, answer: "", reason: "timeup" });
+    });
   });
-  // 早押しまでの時間を測るための基準時刻を保持
-  buzzAtMs = introStartAt;
 }
 
 function onBuzz() {
-  if (phase !== "listen") return;
+  if (phase !== "listen" || !introStarted) return;
+  clearAdWait();
   const buzzSeconds = (Date.now() - buzzAtMs) / 1000;
   stopTimer();
   stopPlayback();
@@ -306,8 +405,11 @@ function submitAnswer(buzzSeconds, timedOut) {
 
 function finishQuestion({ correct, points, base, streakBonus, answer, reason }) {
   stopTimer();
+  clearAdWait();
   stopPlayback();
   phase = "feedback";
+  // 答え合わせの間に次の曲を裏で読み込んでおく（広告対策）
+  preloadNextSong();
   const song = game.songs[game.index];
   $("phase-listen").classList.add("hidden");
   $("phase-answer").classList.add("hidden");
@@ -346,9 +448,10 @@ function nextQuestion() {
 }
 
 function skipCurrentQuestion() {
-  // 再生エラー時：不正解として記録し、次へ進む
+  // 再生エラー時・広告が長引くとき：不正解として記録し、次へ進む
   if (phase !== "listen" && phase !== "answer") return;
   stopTimer();
+  clearAdWait();
   stopPlayback();
   const song = game.songs[game.index];
   game.streak = 0;
@@ -423,6 +526,7 @@ $("answer-input").addEventListener("keydown", (e) => {
 });
 $("next-btn").addEventListener("click", nextQuestion);
 $("skip-btn").addEventListener("click", skipCurrentQuestion);
+$("ad-skip-btn").addEventListener("click", skipCurrentQuestion);
 
 // ---------- 結果画面のイベント ----------
 $("again-btn").addEventListener("click", startGame);

@@ -163,6 +163,18 @@ input[type="text"]:focus, textarea:focus { outline: 2px solid var(--accent2); ou
 
 .listen-hint { text-align: center; color: var(--muted); margin: 14px 0 6px; }
 
+.ad-wait {
+  background: #2c2a1a;
+  border: 1px solid #6b5d2a;
+  border-radius: 12px;
+  padding: 12px;
+  margin-top: 12px;
+  font-size: .95rem;
+  text-align: center;
+}
+.ad-wait strong { color: var(--accent2); }
+.ad-controls-note { color: var(--muted); font-size: .85rem; }
+
 .buzzer {
   display: block;
   width: 100%;
@@ -234,10 +246,49 @@ input[type="text"]:focus, textarea:focus { outline: 2px solid var(--accent2); ou
   pointer-events: none;
 }
 
+/* 広告待ちの間だけ、下の操作バー部分だけを切り取って表示する（試作）。
+   考え方：プレイヤーの高さを固定の 360px にし、ラッパーの高さを 128px に
+   して、iframe を -232px（= 360 - 128）だけ上にずらす。こうすると
+   ラッパーの中にはプレイヤーの下端から 128px 分だけが入り、そこには
+   進捗バー＋操作バーと、そのすぐ上にある「スキップ」ボタン（右下）が
+   入るはず。映像やタイトルは上側（表示されない部分）にある。
+   数字の根拠：YouTube の操作バーは約 40px、進捗バーはその上の数 px、
+   スキップボタンは操作バーのすぐ上・高さ約 36px で、合わせて下端から
+   約 90〜110px の範囲に入る。下端 128px を見せれば余裕を持って収まる。
+   幅は 100%（レスポンシブ）で、高さだけ 360px に固定しているので、
+   画面幅が変わっても切り取り位置（下端からの距離）は変わらない。
+   ※ あくまで目安の切り取り（best-effort）。YouTube のプレイヤーの
+   レイアウトは予告なく変わることがあり、端末（PC / スマホ）によって
+   操作バーの高さやスキップボタンの位置が多少ずれることがある。 */
+.player-hidden.show-ad-controls {
+  position: relative;
+  width: 100%;
+  height: 128px;
+  overflow: hidden;
+  opacity: 1;
+  pointer-events: auto;
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #000;
+}
+.player-hidden.show-ad-controls iframe {
+  position: absolute;
+  left: 0;
+  top: -232px; /* 360px - 128px */
+  width: 100% !important;
+  height: 360px !important;
+  max-width: none;
+}
+
 footer { text-align: center; color: var(--muted); font-size: .8rem; margin-top: 24px; }
 
 @media (max-width: 480px) {
   header h1 { font-size: 1.6rem; }
   .buzzer { min-height: 110px; font-size: 1.7rem; }
   .card { padding: 16px; }
+  /* スマホは操作バーがやや低くなるので、見せる範囲を少し狭くする。
+     切り取りは同じ考え方：360px - 112px = -248px だけ上にずらす。 */
+  .player-hidden.show-ad-controls { height: 112px; }
+  .player-hidden.show-ad-controls iframe { top: -248px; }
 }
