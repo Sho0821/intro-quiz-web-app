@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>イントロクイズ | 1人モード</title>
 <meta name="description" content="YouTubeの楽曲のイントロを聴いて曲名を当てる、早押しイントロクイズ。1人モード。">
-<link rel="stylesheet" href="styles.css?v=12">
+<link rel="stylesheet" href="styles.css?v=13">
 </head>
 <body>
 <div class="wrap">
@@ -22,12 +22,23 @@
       <li>曲のイントロが <strong>10秒</strong> 流れます。映像は出ません、音だけです。</li>
       <li>わかったら大きな <strong>早押しボタン</strong> を押してください。音楽が止まります。</li>
       <li>曲名を <strong>20秒以内</strong> に入力して「回答する」を押します。</li>
+      <li>曲名の表記ゆれは気にしなくてOKです（ひらがな・カタカナ、大文字・小文字、スペースなど）。詳しくは下の「回答の表記について」をご覧ください。</li>
       <li>10秒以内に押せなかったら、その問題は不正解です。</li>
       <li>早いほど高得点！連続正解でボーナスがつきます。</li>
       <li>動画の冒頭に広告が流れる場合、広告の間はタイマーを止めて待ちます。本編が始まってから10秒を測ります。</li>
       <li>自分で作る場合は、YouTubeプレイリストのURLを貼るだけでOKです。動画URLを1つずつ貼ることもできます。</li>
     </ol>
-    <p class="note">正解は曲名だけです。アーティスト名は不要です。ひらがな・カタカナ、スペース、大文字・小文字の違いは気にしなくてOKです。</p>
+    <details class="notation-box">
+      <summary>回答の表記について</summary>
+      <ul>
+        <li>正解は曲名だけです。アーティスト名は不要です。</li>
+        <li>ひらがな・カタカナは同じ扱いです（例：「レモン」「れもん」「LEMON」）。大文字・小文字、全角・半角の違いも気にしなくてOKです。</li>
+        <li>スペースや「・」「！」「？」などの記号、長音「ー」、濁点（゛）の有無は無視されます。</li>
+        <li>プリセットの曲は、漢字の曲名をひらがなで入力しても正解です（例：「夜に駆ける」→「よるにかける」）。</li>
+        <li>自分で作るプレイリストの曲にはひらがなの読みが付いていないので、漢字の曲名をひらがなだけで入力すると不正解になります。タイトルに書かれている文字通りに入力してください。</li>
+        <li>プレイリストの曲は、動画のフルタイトル（例：「YOASOBI「夜に駆ける」 Official Music Video」）でも正解になります。</li>
+      </ul>
+    </details>
 
     <div class="field">
       <label>プレイリスト</label>
@@ -164,7 +175,7 @@
   window.onYouTubeIframeAPIReady = function () { window.__ytApiReadyFired = true; };
 </script>
 <script src="https://www.youtube.com/iframe_api"></script>
-<script src="playlists.js?v=12"></script>
-<script src="app.js?v=12"></script>
+<script src="playlists.js?v=13"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>

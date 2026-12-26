@@ -55,6 +55,12 @@ h3 { margin: 18px 0 8px; font-size: 1rem; color: var(--accent2); }
 .howto small, .note { color: var(--muted); font-size: .85rem; }
 .note { margin: 10px 0 0; }
 
+/* 回答の表記についての折りたたみボックス（スタート画面）。閉じた状態は1行だけなので、スタートボタンが画面外に押し出されない。 */
+.notation-box { margin: 10px 0 0; border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; background: var(--card2); font-size: .85rem; color: var(--muted); }
+.notation-box summary { cursor: pointer; color: var(--text); font-weight: bold; }
+.notation-box ul { margin: 8px 0 4px 1.1em; padding: 0; }
+.notation-box li { margin: 4px 0; }
+
 .field { margin-top: 14px; }
 .field label { display: block; font-weight: bold; margin-bottom: 6px; }
 .field .hint { font-weight: normal; color: var(--muted); font-size: .85rem; }
